@@ -1,68 +1,56 @@
-// Service Worker para o Orçamento da Família
-// Mantém o app funcionando offline e salva os assets em cache.
+# Orçamento da Família
 
-const CACHE_NAME = 'orcamento-familia-v2';
-const APP_SHELL = [
-  './',
-  './index.html',
-  './app.compiled.js',
-  './manifest.webmanifest',
-  './apple-touch-icon.png',
-  './icon-192.png',
-  './icon-512.png',
-  './vendor/tailwind.css',
-  './vendor/react.min.js',
-  './vendor/react-dom.min.js',
-  './vendor/prop-types.min.js',
-  './vendor/recharts.min.js'
-];
+App web (PWA) simples e privado para a família lançar despesas mensais e acompanhar a evolução dos custos. Funciona em iPhone, Android e desktop. Os dados ficam **apenas no dispositivo** — nada vai para servidor.
 
-// Instala e pré-carrega o app shell
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) =>
-      cache.addAll(APP_SHELL).catch((err) => {
-        console.warn('Falha ao cachear app shell:', err);
-      })
-    )
-  );
-  self.skipWaiting();
-});
+## Como funciona
 
-// Limpa caches antigos
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
-      )
-    ).then(() => self.clients.claim())
-  );
-});
+- **Painel**: cartões de resumo (mês atual, total do ano, média mensal, maior mês) + gráfico de evolução dos últimos 12 meses + gráfico por categoria do mês corrente.
+- **Lançar**: escolha o mês e preencha o valor de cada categoria. Salva automaticamente, sem botão "salvar".
+- **Histórico**: tabela cruzada mês × categoria, com totais por linha e coluna. Tudo o que você lançou aparece aqui e não é apagado.
+- **Ajustes**: adicione, renomeie, reordene, troque a cor ou remova categorias. Faça backup `.json` e restaure depois.
 
-// Estratégia: stale-while-revalidate
-// Serve do cache rapidamente, atualiza em background.
-self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
+### Categorias sugeridas (já vêm pré-carregadas)
 
-  // Não cachear requisições de extensão ou de outros protocolos
-  const url = new URL(event.request.url);
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+Aluguel/Financiamento · Condomínio · Energia · Água · Gás · Internet · Telefone · Supermercado · Padaria/Hortifrúti · Combustível · Transporte · Plano de saúde · Farmácia · Educação · Lazer · Vestuário · Streaming · Cartão de crédito · Outros
 
-  event.respondWith(
-    caches.open(CACHE_NAME).then((cache) =>
-      cache.match(event.request).then((cached) => {
-        const networkFetch = fetch(event.request)
-          .then((response) => {
-            if (response && response.status === 200 && response.type !== 'opaque') {
-              cache.put(event.request, response.clone()).catch(() => {});
-            }
-            return response;
-          })
-          .catch(() => cached);
+## Hospedar no Netlify Drop
 
-        return cached || networkFetch;
-      })
-    )
-  );
-});
+1. Baixe esta pasta como zip e descompacte.
+2. Abra https://app.netlify.com/drop e arraste a **pasta inteira** (não arquivos soltos).
+3. Aguarde 10–20s. Vai aparecer uma URL `https://xxx-xxx.netlify.app` — abra para confirmar.
+
+> Sem cadastro o site fica 24h. Para manter permanente, faça login no Netlify (Google ou email).
+
+## Instalar no iPhone
+
+1. Abra a URL **no Safari** (precisa ser Safari no iPhone).
+2. Toque no ícone de compartilhar (□↑).
+3. Toque em **Adicionar à Tela de Início**. Confirme.
+4. Abre em tela cheia como um app.
+
+## Instalar no Mac/Windows
+
+1. Abra a URL em Chrome, Edge ou Safari.
+2. Clique no ícone de "instalar" na barra de endereço (geralmente à direita).
+
+## Backup e privacidade
+
+- Os dados ficam no `localStorage` do navegador — **privados, no seu aparelho**.
+- Faça backup periódico: **Ajustes → Baixar backup (.json)**. Guarde no iCloud/Drive.
+- Para migrar para outro celular: instale o app no novo, **Ajustes → Restaurar backup**.
+- Excluir uma categoria com histórico **apaga os valores dela em todos os meses anteriores** — exporte backup antes se quiser preservar.
+
+## Funciona offline
+
+Após a primeira visita, o service worker cacheia o app e as bibliotecas. Você pode usar sem internet.
+
+## Problemas comuns
+
+**"Adicionar à Tela de Início" não aparece**  
+Confirme que está no Safari (não Chrome do iPhone).
+
+**Página em branco / fica carregando**  
+Na 1ª visita o app baixa React/Recharts via CDN. Espere 5s. Se persistir, recarregue. Depois funciona offline.
+
+**Os ícones de baixo (Painel/Lançar/Histórico/Ajustes) somem**  
+Atualize a página — o Safari às vezes serve uma versão antiga em cache nos primeiros segundos.

@@ -1,74 +1,187 @@
-# Orçamento da Família — Instruções
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1" />
+<meta name="theme-color" content="#047857" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Orçamento" />
+<meta name="mobile-web-app-capable" content="yes" />
+<title>Orçamento da Família</title>
+<link rel="manifest" href="./manifest.webmanifest" />
+<link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+<link rel="icon" href="./apple-touch-icon.png" />
+<style>
+  :root {
+    --bg: #f5faf7;
+    --surface: #ffffff;
+    --surface-2: #f0f7f3;
+    --border: #d6e4dd;
+    --text: #0f2922;
+    --muted: #5b746b;
+    --primary: #047857;
+    --primary-2: #065f46;
+    --accent: #10b981;
+    --danger: #b91c1c;
+    --warn: #b45309;
+    --shadow: 0 2px 8px rgba(4, 47, 36, 0.06);
+    --radius: 14px;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1410;
+      --surface: #111d18;
+      --surface-2: #16271f;
+      --border: #1e3329;
+      --text: #e6f1eb;
+      --muted: #8aa399;
+      --primary: #10b981;
+      --primary-2: #34d399;
+      --accent: #34d399;
+      --shadow: 0 2px 8px rgba(0,0,0,0.4);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 15px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #root { min-height: 100dvh; padding-bottom: calc(72px + var(--safe-bottom)); }
+  header.appbar {
+    position: sticky; top: 0; z-index: 5;
+    padding: calc(12px + var(--safe-top)) 16px 12px;
+    background: linear-gradient(180deg, var(--primary) 0%, var(--primary-2) 100%);
+    color: #fff;
+    box-shadow: 0 1px 0 rgba(0,0,0,0.05);
+  }
+  header.appbar h1 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: 0.2px; }
+  header.appbar .sub { font-size: 12px; opacity: 0.85; margin-top: 2px; }
+  main { padding: 16px; max-width: 920px; margin: 0 auto; }
+  nav.bottombar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    display: grid; grid-template-columns: repeat(4,1fr);
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    padding-bottom: var(--safe-bottom);
+    box-shadow: 0 -4px 12px rgba(0,0,0,0.04);
+  }
+  nav.bottombar button {
+    appearance: none; border: 0; background: transparent;
+    padding: 10px 4px; color: var(--muted);
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+    font: inherit; font-size: 11px; cursor: pointer;
+  }
+  nav.bottombar button.active { color: var(--primary); }
+  nav.bottombar svg { width: 22px; height: 22px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px;
+    box-shadow: var(--shadow);
+    margin-bottom: 12px;
+  }
+  .card h2 { margin: 0 0 10px; font-size: 14px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3,1fr); gap: 10px; }
+  .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }
+  .kpi .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  .kpi .value { font-size: 20px; font-weight: 700; margin-top: 2px; color: var(--text); }
+  .kpi .delta { font-size: 12px; margin-top: 2px; }
+  .delta.up { color: var(--danger); }
+  .delta.down { color: var(--primary); }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .row.between { justify-content: space-between; }
+  .btn {
+    appearance: none; border: 1px solid var(--border); background: var(--surface);
+    color: var(--text); padding: 9px 14px; border-radius: 10px; font: inherit;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn:active { transform: translateY(1px); }
+  input[type="text"], input[type="number"], select {
+    appearance: none; -webkit-appearance: none;
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px 12px; font: inherit; width: 100%;
+  }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+  label.field { display: block; margin-bottom: 10px; }
+  label.field .lab { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .cat-row {
+    display: grid; grid-template-columns: 16px 1fr 140px;
+    align-items: center; gap: 10px;
+    padding: 10px 12px; border-bottom: 1px solid var(--border);
+  }
+  .cat-row:last-child { border-bottom: 0; }
+  .cat-row .swatch { width: 12px; height: 12px; border-radius: 50%; }
+  .cat-row .name { font-size: 14px; }
+  .cat-row .name input { padding: 6px 8px; font-size: 14px; }
+  .cat-row .amount { display: flex; align-items: center; gap: 4px; }
+  .cat-row .amount .prefix { font-size: 12px; color: var(--muted); }
+  .cat-row .amount input { text-align: right; padding: 8px 10px; font-variant-numeric: tabular-nums; }
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table.history { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  table.history th, table.history td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  table.history th:first-child, table.history td:first-child { text-align: left; position: sticky; left: 0; background: var(--surface); }
+  table.history thead th { background: var(--surface-2); font-weight: 600; color: var(--muted); font-size: 11px; text-transform: uppercase; }
+  table.history tr.total td { font-weight: 700; background: var(--surface-2); }
+  .toast {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    bottom: calc(80px + var(--safe-bottom));
+    background: var(--text); color: var(--bg);
+    padding: 10px 16px; border-radius: 10px; font-size: 13px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.2); z-index: 100;
+    animation: toast-in 0.18s ease-out;
+  }
+  @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 6px); } to { opacity: 1; transform: translate(-50%, 0); } }
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.45); z-index: 50;
+    display: flex; align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal {
+    background: var(--surface); border-radius: var(--radius); padding: 18px;
+    max-width: 380px; width: 100%; box-shadow: 0 12px 40px rgba(0,0,0,0.25);
+  }
+  .modal h3 { margin: 0 0 8px; font-size: 16px; }
+  .modal p { margin: 0 0 16px; color: var(--muted); font-size: 14px; }
+  .modal .actions { display: flex; gap: 8px; justify-content: flex-end; }
+  .empty { text-align: center; color: var(--muted); font-size: 13px; padding: 24px 8px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: var(--surface-2); color: var(--muted); }
+  .month-picker { display: flex; gap: 6px; align-items: center; }
+  .month-picker button.arrow { width: 36px; height: 36px; padding: 0; justify-content: center; }
+  .help { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .chart-box { width: 100%; height: 240px; }
+  @media (min-width: 720px) {
+    .chart-box { height: 280px; }
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
 
-## ⚠ IMPORTANTE: como arrastar pro Netlify
+<script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/prop-types@15.8.1/prop-types.min.js"></script>
+<script crossorigin src="https://unpkg.com/recharts@2.12.7/umd/Recharts.js"></script>
+<script src="./app.js"></script>
 
-Quando descompactar o zip, você vai ver uma pasta chamada `orcamento` com os arquivos dentro (index.html, app.compiled.js, vendor/, etc).
-
-**No Netlify Drop você deve arrastar a PASTA `orcamento` inteira** — não o zip e nem os arquivos um por um.
-
-Se você ficou em "carregando..." na tentativa anterior, é porque o Netlify possivelmente serviu o site no endereço errado. Esta versão já está corrigida.
-
----
-
-## 🚀 Passo a passo
-
-### 1. Descompactar
-Baixe `orcamento-familia.zip` e descompacte (no Mac: clique duas vezes; no PC: botão direito → Extrair).
-Vai aparecer uma pasta chamada **`orcamento`**.
-
-### 2. Hospedar no Netlify Drop
-1. Abra **https://app.netlify.com/drop** no navegador.
-2. **Arraste a pasta `orcamento` inteira** pra área pontilhada.
-3. Espere 10-20 segundos.
-4. Quando terminar, vai aparecer uma URL tipo `https://xxx-xxx-123.netlify.app`. Essa é a URL do seu app.
-5. Clique pra abrir e confirme que carrega. Você deve ver o painel com "Orçamento da Família" no topo.
-
-> 💡 Sem cadastro o site fica disponível por 24h. Pra mantê-lo permanente, clique em "Sign up" (Google ou email — leva 1 min) e o site fica salvo na sua conta.
-
-### 3. Instalar no iPhone
-1. Abra a URL **no Safari** (no iPhone funciona só com Safari).
-2. Toque no ícone de compartilhar (□ com seta pra cima).
-3. Role e toque em **"Adicionar à Tela de Início"**.
-4. Confirme — vai aparecer um ícone "Orçamento" verde-esmeralda na tela inicial do iPhone.
-5. Toque no ícone. Abre em tela cheia como um app de verdade.
-
-### 4. Instalar no Mac (opcional)
-1. Abra a URL no **Chrome, Edge ou Safari**.
-2. Procure o ícone de "instalar" na barra de endereço (geralmente à direita).
-3. Clique em **Instalar** — o app vira uma janela própria.
-
----
-
-## 🔧 Como esta versão é diferente da anterior
-
-- **Tudo local**: as bibliotecas (React, gráficos, estilos) ficam dentro da pasta. Não depende de CDNs externos que podem estar bloqueados/lentos.
-- **Sem compilação no navegador**: o código JavaScript já está pré-compilado. Carrega instantaneamente.
-- **Tailwind enxuto**: apenas 12KB de CSS contra 300KB antes.
-- **Funciona offline**: depois da primeira visita, abre sem internet.
-
----
-
-## 💾 Dados e backup
-
-- Dados ficam **só no seu dispositivo** (privado, nada vai pra servidor).
-- Faça backup mensal: dentro do app, **Ajustes → Baixar Backup (.json)**. Salve no iCloud/Google Drive.
-- Pra restaurar (ou migrar pra outro celular): **Ajustes → Restaurar Backup**.
-
----
-
-## ❓ Se der problema de novo
-
-**"Adicionar à Tela de Início" não aparece**
-Confirme que está usando **Safari** no iPhone (não Chrome do iPhone).
-
-**Página em branco ou fica carregando**
-1. Espere 5 segundos (primeira vez baixa as fontes).
-2. Force atualizar puxando a tela pra baixo no Safari.
-3. Se persistir, verifique que arrastou a pasta inteira (não só alguns arquivos).
-
-**Os ícones (Painel, Lançar, Histórico, Ajustes) não aparecem em baixo**
-Atualize a página. O Safari às vezes guarda uma versão antiga em cache nos primeiros segundos.
-
----
-
-Bom uso! 🌿
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    });
+  }
+</script>
+</body>
+</html>
