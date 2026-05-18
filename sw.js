@@ -1,7 +1,7 @@
 // Service Worker - Orçamento da Família
 // Cache app shell e bibliotecas externas para uso offline.
 
-const CACHE = 'orcamento-familia-v3';
+const CACHE = 'orcamento-familia-v4';
 const SHELL = [
   './',
   './index.html',

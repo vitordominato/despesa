@@ -15,7 +15,7 @@
 
   // ───────────────────────── persistência ─────────────────────────
   var STORAGE_KEY = 'orcamento-familia-v1';
-  var SCHEMA_VERSION = 1;
+  var SCHEMA_VERSION = 2;
 
   var DEFAULT_PALETTE = [
     '#047857', '#0ea5e9', '#f59e0b', '#ef4444', '#8b5cf6',
@@ -24,7 +24,7 @@
     '#0284c7', '#65a30d', '#d97706', '#9333ea', '#0d9488'
   ];
 
-  var DEFAULT_CATEGORIES = [
+  var DEFAULT_CASA_NAMES = [
     'Aluguel / Financiamento',
     'Condomínio',
     'Energia elétrica',
@@ -44,12 +44,70 @@
     'Streaming / Assinaturas',
     'Cartão de crédito',
     'Outros'
-  ].map(function (name, i) {
-    return { id: 'c' + (i + 1), name: name, color: DEFAULT_PALETTE[i % DEFAULT_PALETTE.length] };
-  });
+  ];
+
+  var DEFAULT_CNPJ_NAMES = [
+    'PIS',
+    'Confins',
+    'ISS',
+    'DARF Prev',
+    'FGTS',
+    'Salário Secretária',
+    'Extra Secretária',
+    'Rio Card',
+    'Faxina',
+    'Bruna',
+    'Luz',
+    'Condomínio',
+    'Vivo',
+    'IPTU',
+    'ADCONT',
+    'Plano de Saúde'
+  ];
+
+  function makeDefaultCategories() {
+    var casa = DEFAULT_CASA_NAMES.map(function (name, i) {
+      return { id: 'c' + (i + 1), name: name, color: DEFAULT_PALETTE[i % DEFAULT_PALETTE.length], account: 'casa' };
+    });
+    var cnpj = DEFAULT_CNPJ_NAMES.map(function (name, i) {
+      return { id: 'cnpj' + (i + 1), name: name, color: DEFAULT_PALETTE[(i + 4) % DEFAULT_PALETTE.length], account: 'cnpj' };
+    });
+    return casa.concat(cnpj);
+  }
 
   function makeEmptyState() {
-    return { version: SCHEMA_VERSION, categories: DEFAULT_CATEGORIES.slice(), entries: {} };
+    return {
+      version: SCHEMA_VERSION,
+      categories: makeDefaultCategories(),
+      entries: {},
+      meta: {},
+      settings: { notifications: false }
+    };
+  }
+
+  function migrateState(parsed) {
+    if (!parsed.meta || typeof parsed.meta !== 'object') parsed.meta = {};
+    if (!parsed.settings || typeof parsed.settings !== 'object') parsed.settings = { notifications: false };
+    var changed = false;
+    // ensure all categories have account; legacy => 'casa'
+    parsed.categories.forEach(function (c) {
+      if (!c.account) { c.account = 'casa'; changed = true; }
+    });
+    // ensure CNPJ defaults exist if no cnpj categories at all
+    var hasCnpj = parsed.categories.some(function (c) { return c.account === 'cnpj'; });
+    if (!hasCnpj) {
+      DEFAULT_CNPJ_NAMES.forEach(function (name, i) {
+        parsed.categories.push({
+          id: 'cnpj' + (i + 1),
+          name: name,
+          color: DEFAULT_PALETTE[(i + 4) % DEFAULT_PALETTE.length],
+          account: 'cnpj'
+        });
+      });
+      changed = true;
+    }
+    parsed.version = SCHEMA_VERSION;
+    return parsed;
   }
 
   function loadState() {
@@ -58,10 +116,9 @@
       if (!raw) return makeEmptyState();
       var parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return makeEmptyState();
-      if (!Array.isArray(parsed.categories)) parsed.categories = DEFAULT_CATEGORIES.slice();
+      if (!Array.isArray(parsed.categories)) parsed.categories = makeDefaultCategories();
       if (!parsed.entries || typeof parsed.entries !== 'object') parsed.entries = {};
-      parsed.version = SCHEMA_VERSION;
-      return parsed;
+      return migrateState(parsed);
     } catch (e) {
       console.warn('Falha ao carregar dados:', e);
       return makeEmptyState();
@@ -128,6 +185,102 @@
     for (var k in entry) if (Object.prototype.hasOwnProperty.call(entry, k)) t += Number(entry[k]) || 0;
     return t;
   }
+  function entryTotalForCats(entry, catIds) {
+    if (!entry) return 0;
+    var t = 0;
+    for (var i = 0; i < catIds.length; i++) t += Number(entry[catIds[i]]) || 0;
+    return t;
+  }
+
+  function todayStartLocal() {
+    var d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+  function parseISODate(s) {
+    if (!s) return null;
+    var p = String(s).split('-');
+    if (p.length !== 3) return null;
+    var y = +p[0], m = +p[1], d = +p[2];
+    if (!y || !m || !d) return null;
+    return new Date(y, m - 1, d);
+  }
+  function fmtDateBR(s) {
+    var d = parseISODate(s);
+    if (!d) return '';
+    return String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear();
+  }
+  function diffDays(a, b) {
+    return Math.round((a - b) / 86400000);
+  }
+
+  function getMeta(state, monthKey, catId) {
+    return (state.meta && state.meta[monthKey] && state.meta[monthKey][catId]) || {};
+  }
+
+  function computeAlerts(state) {
+    var today = todayStartLocal();
+    var out = [];
+    var meta = state.meta || {};
+    for (var mk in meta) {
+      if (!Object.prototype.hasOwnProperty.call(meta, mk)) continue;
+      var month = meta[mk];
+      for (var catId in month) {
+        if (!Object.prototype.hasOwnProperty.call(month, catId)) continue;
+        var item = month[catId];
+        if (!item || !item.dueDate || item.paid) continue;
+        var due = parseISODate(item.dueDate);
+        if (!due) continue;
+        var d = diffDays(due, today);
+        if (d >= -1 && d <= 2) {
+          var cat = state.categories.find(function (c) { return c.id === catId; });
+          if (!cat) continue;
+          var val = state.entries[mk] && Number(state.entries[mk][catId]) || 0;
+          out.push({
+            catId: catId, catName: cat.name, account: cat.account,
+            color: cat.color, monthKey: mk,
+            dueDate: item.dueDate, daysUntil: d, value: val
+          });
+        }
+      }
+    }
+    return out.sort(function (a, b) { return a.daysUntil - b.daysUntil; });
+  }
+
+  function alertWhen(daysUntil) {
+    if (daysUntil < 0) return 'Vencido';
+    if (daysUntil === 0) return 'Vence hoje';
+    if (daysUntil === 1) return 'Vence amanhã';
+    return 'Vence em ' + daysUntil + ' dias';
+  }
+
+  // ───────────────────────── notificações OS ─────────────────────────
+  var NOTIFIED_KEY = 'orcamento-notified-v1';
+  function loadNotified() {
+    try { return JSON.parse(sessionStorage.getItem(NOTIFIED_KEY)) || {}; } catch (e) { return {}; }
+  }
+  function saveNotified(o) {
+    try { sessionStorage.setItem(NOTIFIED_KEY, JSON.stringify(o)); } catch (e) {}
+  }
+  function maybeNotify(alerts) {
+    if (typeof Notification === 'undefined') return;
+    if (Notification.permission !== 'granted') return;
+    var already = loadNotified();
+    var today = todayStartLocal().toISOString().slice(0, 10);
+    alerts.forEach(function (a) {
+      var key = today + '|' + a.monthKey + '|' + a.catId + '|' + a.daysUntil;
+      if (already[key]) return;
+      try {
+        new Notification('Vencimento — ' + a.catName, {
+          body: alertWhen(a.daysUntil) + ' · ' + fmtBRL(a.value) + ' (' + a.account.toUpperCase() + ')',
+          tag: key,
+          icon: './apple-touch-icon.png'
+        });
+        already[key] = 1;
+      } catch (e) {}
+    });
+    saveNotified(already);
+  }
 
   // ───────────────────────── ícones ─────────────────────────
   function Icon(p, children) {
@@ -143,9 +296,14 @@
     h('rect', { key: 3, x: 14, y: 12, width: 7, height: 9, rx: 1 }),
     h('rect', { key: 4, x: 3, y: 16, width: 7, height: 5, rx: 1 })
   ]); };
-  var IconEdit = function () { return Icon({}, [
-    h('path', { key: 1, d: 'M12 20h9' }),
-    h('path', { key: 2, d: 'M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z' })
+  var IconHome = function () { return Icon({}, [
+    h('path', { key: 1, d: 'M3 12 12 3l9 9' }),
+    h('path', { key: 2, d: 'M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10' })
+  ]); };
+  var IconBriefcase = function () { return Icon({}, [
+    h('rect', { key: 1, x: 3, y: 7, width: 18, height: 13, rx: 2 }),
+    h('path', { key: 2, d: 'M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2' }),
+    h('path', { key: 3, d: 'M3 12h18' })
   ]); };
   var IconHist = function () { return Icon({}, [
     h('path', { key: 1, d: 'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8' }),
@@ -178,6 +336,7 @@
     h('polyline', { key: 2, points: '17 8 12 3 7 8' }),
     h('line', { key: 3, x1: 12, y1: 3, x2: 12, y2: 15 })
   ]); };
+  var IconCheck = function () { return Icon({}, h('polyline', { points: '20 6 9 17 4 12' })); };
 
   // ───────────────────────── toast ─────────────────────────
   function useToast() {
@@ -209,16 +368,42 @@
     );
   }
 
+  // ───────────────────────── banner de alertas ─────────────────────────
+  function AlertsBanner(props) {
+    var alerts = props.alerts;
+    if (!alerts || alerts.length === 0) return null;
+    return h('div', { className: 'alert-banner' }, [
+      h('h3', { key: 1 }, '⚠️ Vencimentos próximos (' + alerts.length + ')'),
+      h('div', { key: 2, className: 'alert-list' }, alerts.map(function (a) {
+        return h('div', { key: a.monthKey + a.catId, className: 'item' }, [
+          h('span', { key: 1 }, a.catName + ' · ' + a.account.toUpperCase() + ' · ' + fmtBRL(a.value)),
+          h('span', { key: 2, className: 'when' }, alertWhen(a.daysUntil) + ' (' + fmtDateBR(a.dueDate) + ')')
+        ]);
+      }))
+    ]);
+  }
+
   // ───────────────────────── Painel ─────────────────────────
   function Dashboard(props) {
     var state = props.state;
+    var alerts = props.alerts;
     var entries = state.entries;
     var categories = state.categories;
     var now = currentMonthKey();
     var thisYear = parseMonth(now).year;
 
+    var as = useState('todos');
+    var account = as[0], setAccount = as[1];
+
+    var filteredCats = useMemo(function () {
+      if (account === 'todos') return categories;
+      return categories.filter(function (c) { return c.account === account; });
+    }, [categories, account]);
+    var filteredIds = useMemo(function () {
+      return filteredCats.map(function (c) { return c.id; });
+    }, [filteredCats]);
+
     var months = useMemo(function () {
-      // últimos 12 meses incluindo o atual
       var arr = [];
       for (var i = 11; i >= 0; i--) arr.push(shiftMonth(now, -i));
       return arr;
@@ -226,31 +411,52 @@
 
     var monthlyTotals = useMemo(function () {
       return months.map(function (k) {
-        return { mes: monthLabel(k), key: k, total: entryTotal(entries[k]) };
+        return { mes: monthLabel(k), key: k, total: entryTotalForCats(entries[k], filteredIds) };
       });
-    }, [months, entries]);
+    }, [months, entries, filteredIds]);
 
-    var totalThisMonth = entryTotal(entries[now]);
-    var totalLastMonth = entryTotal(entries[shiftMonth(now, -1)]);
+    var totalThisMonth = entryTotalForCats(entries[now], filteredIds);
+    var totalLastMonth = entryTotalForCats(entries[shiftMonth(now, -1)], filteredIds);
     var deltaPct = totalLastMonth > 0 ? ((totalThisMonth - totalLastMonth) / totalLastMonth) * 100 : 0;
 
     var yearKeys = months.filter(function (k) { return parseMonth(k).year === thisYear; });
-    var totalYear = yearKeys.reduce(function (s, k) { return s + entryTotal(entries[k]); }, 0);
+    var totalYear = yearKeys.reduce(function (s, k) { return s + entryTotalForCats(entries[k], filteredIds); }, 0);
 
     var nonZero = monthlyTotals.filter(function (m) { return m.total > 0; });
     var avgMonthly = nonZero.length ? nonZero.reduce(function (s, m) { return s + m.total; }, 0) / nonZero.length : 0;
 
     var byCategoryThisMonth = useMemo(function () {
       var entry = entries[now] || {};
-      return categories.map(function (c) {
+      return filteredCats.map(function (c) {
         return { name: c.name, value: Number(entry[c.id]) || 0, color: c.color };
       }).filter(function (x) { return x.value > 0; })
         .sort(function (a, b) { return b.value - a.value; });
+    }, [entries, filteredCats, now]);
+
+    // resumo casa vs cnpj
+    var totalsByAccount = useMemo(function () {
+      var entry = entries[now] || {};
+      var casaIds = categories.filter(function (c) { return c.account === 'casa'; }).map(function (c) { return c.id; });
+      var cnpjIds = categories.filter(function (c) { return c.account === 'cnpj'; }).map(function (c) { return c.id; });
+      return {
+        casa: entryTotalForCats(entry, casaIds),
+        cnpj: entryTotalForCats(entry, cnpjIds)
+      };
     }, [entries, categories, now]);
 
     var RC = Recharts;
 
     return h(React.Fragment, null, [
+      h(AlertsBanner, { key: 'alerts', alerts: alerts }),
+
+      h('div', { key: 'seg', className: 'row', style: { marginBottom: 12, justifyContent: 'center' } },
+        h('div', { className: 'segment' }, [
+          h('button', { key: 1, className: account === 'todos' ? 'active' : '', onClick: function () { setAccount('todos'); } }, 'Todos'),
+          h('button', { key: 2, className: account === 'casa' ? 'active' : '', onClick: function () { setAccount('casa'); } }, 'Casa'),
+          h('button', { key: 3, className: account === 'cnpj' ? 'active' : '', onClick: function () { setAccount('cnpj'); } }, 'CNPJ')
+        ])
+      ),
+
       h('div', { key: 'kpis', className: 'grid-2' }, [
         h('div', { key: 1, className: 'kpi' }, [
           h('div', { key: 1, className: 'label' }, 'Mês atual'),
@@ -278,6 +484,20 @@
         ])
       ]),
 
+      account === 'todos' ? h('div', { key: 'split', className: 'card' }, [
+        h('h2', { key: 1 }, 'Casa x CNPJ — ' + monthLabelLong(now)),
+        h('div', { key: 2, className: 'grid-2' }, [
+          h('div', { key: 1 }, [
+            h('div', { key: 1, style: { fontSize: 12, color: 'var(--muted)' } }, 'CASA'),
+            h('div', { key: 2, style: { fontSize: 20, fontWeight: 700, color: 'var(--primary)' } }, fmtBRL(totalsByAccount.casa))
+          ]),
+          h('div', { key: 2 }, [
+            h('div', { key: 1, style: { fontSize: 12, color: 'var(--muted)' } }, 'CNPJ'),
+            h('div', { key: 2, style: { fontSize: 20, fontWeight: 700, color: '#7c3aed' } }, fmtBRL(totalsByAccount.cnpj))
+          ])
+        ])
+      ]) : null,
+
       h('div', { key: 'evo', className: 'card' }, [
         h('h2', { key: 1 }, 'Evolução mensal (12 meses)'),
         h('div', { key: 2, className: 'chart-box' },
@@ -302,7 +522,7 @@
       h('div', { key: 'cat', className: 'card' }, [
         h('h2', { key: 1 }, 'Por categoria — ' + monthLabelLong(now)),
         byCategoryThisMonth.length === 0
-          ? h('div', { key: 2, className: 'empty' }, 'Nenhum lançamento neste mês ainda. Use a aba "Lançar".')
+          ? h('div', { key: 2, className: 'empty' }, 'Nenhum lançamento neste mês ainda.')
           : h('div', { key: 2, className: 'chart-box' },
               h(RC.ResponsiveContainer, { width: '100%', height: '100%' },
                 h(RC.BarChart, { data: byCategoryThisMonth, layout: 'vertical', margin: { top: 5, right: 10, left: 0, bottom: 5 } }, [
@@ -326,16 +546,20 @@
   function EntryEditor(props) {
     var state = props.state;
     var setState = props.setState;
+    var account = props.account; // 'casa' ou 'cnpj'
     var notify = props.notify;
+
+    var cats = useMemo(function () {
+      return state.categories.filter(function (c) { return c.account === account; });
+    }, [state.categories, account]);
 
     var ms = useState(currentMonthKey());
     var month = ms[0], setMonth = ms[1];
 
-    // valores locais em string para input com formatação
     var entry = state.entries[month] || {};
     var ls = useState(function () {
       var m = {};
-      state.categories.forEach(function (c) {
+      cats.forEach(function (c) {
         m[c.id] = entry[c.id] ? fmtNumberInput(entry[c.id]) : '';
       });
       return m;
@@ -345,13 +569,13 @@
     useEffect(function () {
       var entry = state.entries[month] || {};
       var m = {};
-      state.categories.forEach(function (c) {
+      cats.forEach(function (c) {
         m[c.id] = entry[c.id] ? fmtNumberInput(entry[c.id]) : '';
       });
       setLocal(m);
-    }, [month, state.categories.length]);
+    }, [month, account, state.categories.length]);
 
-    function commit(catId, str) {
+    function commitValue(catId, str) {
       var num = parseBRLInput(str);
       setState(function (prev) {
         var entries = Object.assign({}, prev.entries);
@@ -362,13 +586,42 @@
       });
     }
 
-    var total = state.categories.reduce(function (s, c) { return s + parseBRLInput(local[c.id] || ''); }, 0);
+    function setMetaField(catId, field, value) {
+      setState(function (prev) {
+        var meta = Object.assign({}, prev.meta || {});
+        var monthMeta = Object.assign({}, meta[month] || {});
+        var item = Object.assign({}, monthMeta[catId] || {});
+        if (value == null || value === '' || value === false) {
+          delete item[field];
+        } else {
+          item[field] = value;
+        }
+        if (Object.keys(item).length === 0) {
+          delete monthMeta[catId];
+        } else {
+          monthMeta[catId] = item;
+        }
+        if (Object.keys(monthMeta).length === 0) {
+          delete meta[month];
+        } else {
+          meta[month] = monthMeta;
+        }
+        return Object.assign({}, prev, { meta: meta });
+      });
+    }
+
+    var total = cats.reduce(function (s, c) { return s + parseBRLInput(local[c.id] || ''); }, 0);
+    var totalPaid = cats.reduce(function (s, c) {
+      var m = getMeta(state, month, c.id);
+      return m.paid ? s + parseBRLInput(local[c.id] || '') : s;
+    }, 0);
+    var totalPending = total - totalPaid;
 
     return h(React.Fragment, null, [
       h('div', { key: 'mp', className: 'card' }, [
         h('div', { key: 1, className: 'row between' }, [
           h('div', { key: 1 }, [
-            h('div', { key: 1, style: { fontSize: 12, color: 'var(--muted)' } }, 'MÊS DE REFERÊNCIA'),
+            h('div', { key: 1, style: { fontSize: 12, color: 'var(--muted)' } }, account === 'casa' ? 'CASA · MÊS' : 'CNPJ · MÊS'),
             h('div', { key: 2, style: { fontSize: 18, fontWeight: 600, marginTop: 2 } }, monthLabelLong(month))
           ]),
           h('div', { key: 2, className: 'month-picker' }, [
@@ -376,43 +629,75 @@
             h('button', { key: 2, className: 'btn arrow', onClick: function () { setMonth(shiftMonth(month, 1)); }, 'aria-label': 'Próximo mês' }, h(IconChevR))
           ])
         ]),
-        h('div', { key: 2, className: 'help' }, 'Os valores são salvos automaticamente. Deixe em branco o que não se aplica.')
+        h('div', { key: 2, className: 'help' }, 'Valores salvam automaticamente. Deixe em branco o que não se aplica. Use a data de vencimento para receber alertas.')
       ]),
 
       h('div', { key: 'cats', className: 'card', style: { padding: 0 } },
-        state.categories.length === 0
-          ? h('div', { className: 'empty' }, 'Nenhuma categoria. Vá em Ajustes para adicionar.')
-          : state.categories.map(function (c) {
-              return h('div', { key: c.id, className: 'cat-row' }, [
-                h('div', { key: 1, className: 'swatch', style: { background: c.color } }),
-                h('div', { key: 2, className: 'name' }, c.name),
-                h('div', { key: 3, className: 'amount' }, [
-                  h('span', { key: 1, className: 'prefix' }, 'R$'),
-                  h('input', {
-                    key: 2,
-                    type: 'text',
-                    inputMode: 'decimal',
-                    placeholder: '0,00',
-                    value: local[c.id] || '',
-                    onChange: function (e) {
-                      var v = e.target.value.replace(/[^0-9.,]/g, '');
-                      setLocal(function (prev) { var n = Object.assign({}, prev); n[c.id] = v; return n; });
-                    },
-                    onBlur: function (e) {
-                      var num = parseBRLInput(e.target.value);
-                      var fmt = num > 0 ? fmtNumberInput(num) : '';
-                      setLocal(function (prev) { var n = Object.assign({}, prev); n[c.id] = fmt; return n; });
-                      commit(c.id, e.target.value);
-                    }
-                  })
+        cats.length === 0
+          ? h('div', { className: 'empty' }, 'Nenhuma categoria nesta aba. Vá em Ajustes para adicionar.')
+          : cats.map(function (c) {
+              var m = getMeta(state, month, c.id);
+              var isPaid = !!m.paid;
+              return h('div', { key: c.id, className: 'expense-item' + (isPaid ? ' paid' : '') }, [
+                h('div', { key: 1, className: 'top' }, [
+                  h('div', { key: 1, className: 'swatch', style: { background: c.color } }),
+                  h('div', { key: 2, className: 'name' }, c.name),
+                  h('label', { key: 3, className: 'pago-toggle' + (isPaid ? ' is-paid' : '') }, [
+                    h('input', {
+                      key: 1, type: 'checkbox', checked: isPaid,
+                      onChange: function (e) { setMetaField(c.id, 'paid', e.target.checked); }
+                    }),
+                    isPaid ? h(IconCheck, { key: 2 }) : null,
+                    h('span', { key: 3 }, isPaid ? 'Pago' : 'Marcar pago')
+                  ])
+                ]),
+                h('div', { key: 2, className: 'fields' }, [
+                  h('label', { key: 1 }, [
+                    h('span', { key: 1, className: 'lab' }, 'Valor'),
+                    h('div', { key: 2, className: 'val-wrap' }, [
+                      h('span', { key: 1, className: 'prefix' }, 'R$'),
+                      h('input', {
+                        key: 2,
+                        type: 'text',
+                        inputMode: 'decimal',
+                        placeholder: '0,00',
+                        value: local[c.id] || '',
+                        onChange: function (e) {
+                          var v = e.target.value.replace(/[^0-9.,]/g, '');
+                          setLocal(function (prev) { var n = Object.assign({}, prev); n[c.id] = v; return n; });
+                        },
+                        onBlur: function (e) {
+                          var num = parseBRLInput(e.target.value);
+                          var fmt = num > 0 ? fmtNumberInput(num) : '';
+                          setLocal(function (prev) { var n = Object.assign({}, prev); n[c.id] = fmt; return n; });
+                          commitValue(c.id, e.target.value);
+                        }
+                      })
+                    ])
+                  ]),
+                  h('label', { key: 2 }, [
+                    h('span', { key: 1, className: 'lab' }, 'Vencimento'),
+                    h('input', {
+                      key: 2,
+                      type: 'date',
+                      value: m.dueDate || '',
+                      onChange: function (e) { setMetaField(c.id, 'dueDate', e.target.value || null); }
+                    })
+                  ])
                 ])
               ]);
             })
       ),
 
-      h('div', { key: 'sum', className: 'card', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, [
-        h('div', { key: 1, style: { fontSize: 13, color: 'var(--muted)' } }, 'TOTAL DO MÊS'),
-        h('div', { key: 2, style: { fontSize: 22, fontWeight: 700 } }, fmtBRL(total))
+      h('div', { key: 'sum', className: 'card' }, [
+        h('div', { key: 1, className: 'row between', style: { marginBottom: 4 } }, [
+          h('div', { key: 1, style: { fontSize: 13, color: 'var(--muted)' } }, 'TOTAL DO MÊS'),
+          h('div', { key: 2, style: { fontSize: 22, fontWeight: 700 } }, fmtBRL(total))
+        ]),
+        h('div', { key: 2, className: 'row between', style: { fontSize: 13, color: 'var(--muted)' } }, [
+          h('div', { key: 1 }, 'Pago: ' + fmtBRL(totalPaid)),
+          h('div', { key: 2 }, 'Pendente: ' + fmtBRL(totalPending))
+        ])
       ])
     ]);
   }
@@ -423,48 +708,65 @@
     var entries = state.entries;
     var categories = state.categories;
 
+    var as = useState('todos');
+    var account = as[0], setAccount = as[1];
+
+    var visCats = useMemo(function () {
+      if (account === 'todos') return categories;
+      return categories.filter(function (c) { return c.account === account; });
+    }, [categories, account]);
+
     var monthKeys = useMemo(function () {
-      var arr = Object.keys(entries).slice().sort();
-      return arr;
+      return Object.keys(entries).slice().sort();
     }, [entries]);
 
-    if (monthKeys.length === 0) {
-      return h('div', { className: 'card empty' }, 'Nenhum mês lançado ainda. Comece pela aba "Lançar".');
-    }
-
-    var totalsByCat = categories.map(function (c) {
+    var totalsByCat = visCats.map(function (c) {
       var t = monthKeys.reduce(function (s, k) { return s + (Number(entries[k] && entries[k][c.id]) || 0); }, 0);
       return { id: c.id, total: t };
     });
     var grand = totalsByCat.reduce(function (s, x) { return s + x.total; }, 0);
 
-    return h('div', { className: 'card', style: { padding: 0 } },
-      h('div', { className: 'table-wrap' },
-        h('table', { className: 'history' }, [
-          h('thead', { key: 1 },
-            h('tr', null, [h('th', { key: 0 }, 'Categoria')].concat(
-              monthKeys.map(function (k) { return h('th', { key: k }, monthLabel(k)); })
-            ).concat([h('th', { key: 'tot' }, 'Total')]))
-          ),
-          h('tbody', { key: 2 }, categories.map(function (c) {
-            var rowTotal = totalsByCat.find(function (x) { return x.id === c.id; }).total;
-            return h('tr', { key: c.id }, [h('td', { key: 0 }, [
-              h('span', { key: 1, className: 'swatch', style: { background: c.color, display: 'inline-block', width: 8, height: 8, borderRadius: 4, marginRight: 6 } }),
-              c.name
-            ])].concat(
-              monthKeys.map(function (k) {
-                var v = entries[k] && entries[k][c.id];
-                return h('td', { key: k }, v ? fmtBRL(v) : '—');
-              })
-            ).concat([h('td', { key: 'tot' }, fmtBRL(rowTotal))]));
-          }).concat([
-            h('tr', { key: 'total', className: 'total' }, [h('td', { key: 0 }, 'Total mensal')].concat(
-              monthKeys.map(function (k) { return h('td', { key: k }, fmtBRL(entryTotal(entries[k]))); })
-            ).concat([h('td', { key: 'tot' }, fmtBRL(grand))]))
-          ]))
+    return h(React.Fragment, null, [
+      h('div', { key: 'seg', className: 'row', style: { marginBottom: 12, justifyContent: 'center' } },
+        h('div', { className: 'segment' }, [
+          h('button', { key: 1, className: account === 'todos' ? 'active' : '', onClick: function () { setAccount('todos'); } }, 'Todos'),
+          h('button', { key: 2, className: account === 'casa' ? 'active' : '', onClick: function () { setAccount('casa'); } }, 'Casa'),
+          h('button', { key: 3, className: account === 'cnpj' ? 'active' : '', onClick: function () { setAccount('cnpj'); } }, 'CNPJ')
         ])
-      )
-    );
+      ),
+      monthKeys.length === 0
+        ? h('div', { key: 'e', className: 'card empty' }, 'Nenhum mês lançado ainda. Comece pelas abas "Casa" ou "CNPJ".')
+        : h('div', { key: 't', className: 'card', style: { padding: 0 } },
+            h('div', { className: 'table-wrap' },
+              h('table', { className: 'history' }, [
+                h('thead', { key: 1 },
+                  h('tr', null, [h('th', { key: 0 }, 'Categoria')].concat(
+                    monthKeys.map(function (k) { return h('th', { key: k }, monthLabel(k)); })
+                  ).concat([h('th', { key: 'tot' }, 'Total')]))
+                ),
+                h('tbody', { key: 2 }, visCats.map(function (c) {
+                  var rowTotal = totalsByCat.find(function (x) { return x.id === c.id; }).total;
+                  return h('tr', { key: c.id }, [h('td', { key: 0 }, [
+                    h('span', { key: 1, className: 'swatch', style: { background: c.color, display: 'inline-block', width: 8, height: 8, borderRadius: 4, marginRight: 6 } }),
+                    c.name
+                  ])].concat(
+                    monthKeys.map(function (k) {
+                      var v = entries[k] && entries[k][c.id];
+                      return h('td', { key: k }, v ? fmtBRL(v) : '—');
+                    })
+                  ).concat([h('td', { key: 'tot' }, fmtBRL(rowTotal))]));
+                }).concat([
+                  h('tr', { key: 'total', className: 'total' }, [h('td', { key: 0 }, 'Total mensal')].concat(
+                    monthKeys.map(function (k) {
+                      var ids = visCats.map(function (c) { return c.id; });
+                      return h('td', { key: k }, fmtBRL(entryTotalForCats(entries[k], ids)));
+                    })
+                  ).concat([h('td', { key: 'tot' }, fmtBRL(grand))]))
+                ]))
+              ])
+            )
+          )
+    ]);
   }
 
   // ───────────────────────── Ajustes ─────────────────────────
@@ -475,15 +777,19 @@
     var fileRef = useRef(null);
     var ns = useState('');
     var newName = ns[0], setNewName = ns[1];
+    var nas = useState('casa');
+    var newAccount = nas[0], setNewAccount = nas[1];
     var cs = useState(null);
     var confirm = cs[0], setConfirm = cs[1];
+    var nps = useState(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
+    var notifPerm = nps[0], setNotifPerm = nps[1];
 
     function addCategory() {
       var name = newName.trim();
       if (!name) { notify('Digite o nome da categoria.'); return; }
       setState(function (prev) {
         var color = DEFAULT_PALETTE[prev.categories.length % DEFAULT_PALETTE.length];
-        var c = { id: uid(), name: name, color: color };
+        var c = { id: uid(), name: name, color: color, account: newAccount };
         return Object.assign({}, prev, { categories: prev.categories.concat([c]) });
       });
       setNewName('');
@@ -537,7 +843,13 @@
               delete e[id];
               if (Object.keys(e).length > 0) entries[k] = e;
             });
-            return Object.assign({}, prev, { categories: cats, entries: entries });
+            var meta = {};
+            Object.keys(prev.meta || {}).forEach(function (k) {
+              var m = Object.assign({}, prev.meta[k]);
+              delete m[id];
+              if (Object.keys(m).length > 0) meta[k] = m;
+            });
+            return Object.assign({}, prev, { categories: cats, entries: entries, meta: meta });
           });
           setConfirm(null);
           notify('Categoria excluída.');
@@ -576,7 +888,14 @@
             danger: true,
             confirmLabel: 'Restaurar',
             onConfirm: function () {
-              setState({ version: SCHEMA_VERSION, categories: data.categories, entries: data.entries });
+              var restored = migrateState({
+                version: data.version || 1,
+                categories: data.categories,
+                entries: data.entries,
+                meta: data.meta || {},
+                settings: data.settings || { notifications: false }
+              });
+              setState(restored);
               setConfirm(null);
               notify('Backup restaurado.');
             },
@@ -589,10 +908,53 @@
       reader.readAsText(file);
     }
 
+    function requestNotifications() {
+      if (typeof Notification === 'undefined') {
+        notify('Notificações não suportadas neste navegador.');
+        return;
+      }
+      Notification.requestPermission().then(function (p) {
+        setNotifPerm(p);
+        setState(function (prev) {
+          var s = Object.assign({}, prev.settings || {}, { notifications: p === 'granted' });
+          return Object.assign({}, prev, { settings: s });
+        });
+        if (p === 'granted') notify('Notificações ativadas.');
+        else notify('Permissão negada — alertas só dentro do app.');
+      });
+    }
+
+    var casaCount = state.categories.filter(function (c) { return c.account === 'casa'; }).length;
+    var cnpjCount = state.categories.filter(function (c) { return c.account === 'cnpj'; }).length;
+
     return h(React.Fragment, null, [
+      h('div', { key: 'notif', className: 'card' }, [
+        h('h2', { key: 1 }, 'Alertas de vencimento'),
+        h('p', { key: 2, style: { fontSize: 13, color: 'var(--muted)', marginTop: 0 } },
+          'Mostra um aviso no app quando uma despesa com vencimento está a 2 dias, 1 dia ou no dia. Marcando como "Pago" no lançamento, o alerta some.'),
+        h('div', { key: 3, className: 'row', style: { gap: 8, flexWrap: 'wrap' } }, [
+          h('button', {
+            key: 1,
+            className: 'btn ' + (notifPerm === 'granted' ? '' : 'primary'),
+            disabled: notifPerm === 'granted' || notifPerm === 'unsupported',
+            onClick: requestNotifications
+          }, notifPerm === 'granted' ? 'Notificações do sistema ativas' :
+             notifPerm === 'denied' ? 'Permissão negada (ajuste no navegador)' :
+             notifPerm === 'unsupported' ? 'Não suportado neste aparelho' :
+             'Ativar notificações do sistema'),
+        ]),
+        h('p', { key: 4, className: 'help' }, 'No iPhone, as notificações do sistema só funcionam se você "Adicionar à Tela de Início" e abrir o app a partir dele.')
+      ]),
+
       h('div', { key: 'add', className: 'card' }, [
         h('h2', { key: 1 }, 'Adicionar categoria'),
-        h('div', { key: 2, className: 'row', style: { gap: 8 } }, [
+        h('div', { key: 2, className: 'row', style: { gap: 8, marginBottom: 8 } }, [
+          h('div', { key: 1, className: 'segment' }, [
+            h('button', { key: 1, className: newAccount === 'casa' ? 'active' : '', onClick: function () { setNewAccount('casa'); } }, 'Casa'),
+            h('button', { key: 2, className: newAccount === 'cnpj' ? 'active' : '', onClick: function () { setNewAccount('cnpj'); } }, 'CNPJ')
+          ])
+        ]),
+        h('div', { key: 3, className: 'row', style: { gap: 8 } }, [
           h('input', {
             key: 1, type: 'text', placeholder: 'Ex: Pet, Babá, Energia solar...',
             value: newName,
@@ -604,9 +966,9 @@
       ]),
 
       h('div', { key: 'list', className: 'card' }, [
-        h('h2', { key: 1 }, 'Categorias (' + state.categories.length + ')'),
+        h('h2', { key: 1 }, 'Categorias (' + casaCount + ' Casa · ' + cnpjCount + ' CNPJ)'),
         h('div', { key: 2 }, state.categories.map(function (c, idx) {
-          return h('div', { key: c.id, className: 'cat-row', style: { gridTemplateColumns: '28px 1fr auto auto auto' } }, [
+          return h('div', { key: c.id, className: 'cat-row', style: { gridTemplateColumns: '28px 1fr auto auto auto auto' } }, [
             h('input', {
               key: 1,
               type: 'color',
@@ -615,10 +977,13 @@
               style: { width: 28, height: 28, padding: 0, border: '1px solid var(--border)', borderRadius: 6, background: 'transparent', cursor: 'pointer' },
               'aria-label': 'Cor da categoria'
             }),
-            h('input', {
-              key: 2, type: 'text', value: c.name,
-              onChange: function (e) { renameCategory(c.id, e.target.value); }
-            }),
+            h('div', { key: 2 }, [
+              h('input', {
+                key: 1, type: 'text', value: c.name,
+                onChange: function (e) { renameCategory(c.id, e.target.value); }
+              }),
+              h('span', { key: 2, className: 'badge-account ' + c.account }, c.account)
+            ]),
             h('button', {
               key: 3, className: 'btn ghost', onClick: function () { moveCategory(c.id, -1); },
               disabled: idx === 0, 'aria-label': 'Subir', style: { padding: '6px 8px' }
@@ -675,9 +1040,18 @@
       if (!ok) notify('Atenção: não foi possível salvar (storage cheio?).');
     }, [state]);
 
+    var alerts = useMemo(function () { return computeAlerts(state); }, [state]);
+
+    useEffect(function () {
+      if (state.settings && state.settings.notifications) {
+        maybeNotify(alerts);
+      }
+    }, [alerts, state.settings]);
+
     var content;
-    if (tab === 'dash') content = h(Dashboard, { state: state });
-    else if (tab === 'entry') content = h(EntryEditor, { state: state, setState: setState, notify: notify });
+    if (tab === 'dash') content = h(Dashboard, { state: state, alerts: alerts });
+    else if (tab === 'casa') content = h(EntryEditor, { state: state, setState: setState, account: 'casa', notify: notify });
+    else if (tab === 'cnpj') content = h(EntryEditor, { state: state, setState: setState, account: 'cnpj', notify: notify });
     else if (tab === 'hist') content = h(History, { state: state });
     else if (tab === 'set') content = h(Settings, { state: state, setState: setState, notify: notify });
 
@@ -689,7 +1063,8 @@
       h('main', { key: 2 }, content),
       h('nav', { key: 3, className: 'bottombar' }, [
         navButton('dash', 'Painel', IconDash, tab, setTab),
-        navButton('entry', 'Lançar', IconEdit, tab, setTab),
+        navButton('casa', 'Casa', IconHome, tab, setTab),
+        navButton('cnpj', 'CNPJ', IconBriefcase, tab, setTab),
         navButton('hist', 'Histórico', IconHist, tab, setTab),
         navButton('set', 'Ajustes', IconGear, tab, setTab)
       ]),
