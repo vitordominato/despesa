@@ -4,14 +4,23 @@ App web (PWA) simples e privado para a família lançar despesas mensais e acomp
 
 ## Como funciona
 
-- **Painel**: cartões de resumo (mês atual, total do ano, média mensal, maior mês) + gráfico de evolução dos últimos 12 meses + gráfico por categoria do mês corrente.
-- **Lançar**: escolha o mês e preencha o valor de cada categoria. Salva automaticamente, sem botão "salvar".
-- **Histórico**: tabela cruzada mês × categoria, com totais por linha e coluna. Tudo o que você lançou aparece aqui e não é apagado.
-- **Ajustes**: adicione, renomeie, reordene, troque a cor ou remova categorias. Faça backup `.json` e restaure depois.
+- **Painel**: cartões de resumo (mês atual, total do ano, média mensal, maior mês) + gráfico de evolução dos últimos 12 meses + gráfico por categoria do mês corrente. Use o seletor "Todos / Casa / CNPJ" para filtrar.
+- **Casa**: lançamentos das despesas da casa (mês a mês). Para cada despesa há valor, data de vencimento e botão "Pago".
+- **CNPJ**: mesma coisa, só que para as despesas do CNPJ (já vêm pré-programadas).
+- **Histórico**: tabela cruzada mês × categoria, com totais por linha e coluna. Filtra por Casa / CNPJ / Todos.
+- **Ajustes**: adicione, renomeie, reordene, troque a cor ou remova categorias (escolhendo Casa ou CNPJ). Ative notificações do sistema. Faça backup `.json` e restaure depois.
 
-### Categorias sugeridas (já vêm pré-carregadas)
+### Categorias pré-carregadas
 
-Aluguel/Financiamento · Condomínio · Energia · Água · Gás · Internet · Telefone · Supermercado · Padaria/Hortifrúti · Combustível · Transporte · Plano de saúde · Farmácia · Educação · Lazer · Vestuário · Streaming · Cartão de crédito · Outros
+**Casa**: Aluguel/Financiamento · Condomínio · Energia · Água · Gás · Internet · Telefone · Supermercado · Padaria/Hortifrúti · Combustível · Transporte · Plano de saúde · Farmácia · Educação · Lazer · Vestuário · Streaming · Cartão de crédito · Outros
+
+**CNPJ**: PIS · Confins · ISS · DARF Prev · FGTS · Salário Secretária · Extra Secretária · Rio Card · Faxina · Bruna · Luz · Condomínio · Vivo · IPTU · ADCONT · Plano de Saúde
+
+### Alertas de vencimento
+
+Para cada despesa, preencha a **data de vencimento**. O app mostra um banner amarelo no Painel quando o vencimento está em 2 dias, 1 dia, no dia (ou já está vencido em até 1 dia). Marque **Pago** no lançamento e o alerta some daquela despesa.
+
+Para receber **notificações do sistema** (fora do app), vá em **Ajustes → Ativar notificações**. No iPhone só funciona depois de "Adicionar à Tela de Início".
 
 ## Hospedar no Netlify Drop
 
