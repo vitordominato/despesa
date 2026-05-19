@@ -1,65 +1,65 @@
 # Orçamento da Família
 
-App web (PWA) simples e privado para a família lançar despesas mensais e acompanhar a evolução dos custos. Funciona em iPhone, Android e desktop. Os dados ficam **apenas no dispositivo** — nada vai para servidor.
+App web para notebook/desktop, com salvamento direto em arquivo `.json` no seu computador (ex: dentro do OneDrive). Privado — nada vai para servidor. Otimizado para Chrome e Edge no desktop.
 
 ## Como funciona
 
 - **Painel**: cartões de resumo (mês atual, total do ano, média mensal, maior mês) + gráfico de evolução dos últimos 12 meses + gráfico por categoria do mês corrente. Use o seletor "Todos / Casa / CNPJ" para filtrar.
 - **Casa**: lançamentos das despesas da casa (mês a mês). Para cada despesa há valor, data de vencimento e botão "Pago".
 - **CNPJ**: mesma coisa, só que para as despesas do CNPJ (já vêm pré-programadas).
-- **Histórico**: tabela cruzada mês × categoria, com totais por linha e coluna. Filtra por Casa / CNPJ / Todos.
-- **Ajustes**: adicione, renomeie, reordene, troque a cor ou remova categorias (escolhendo Casa ou CNPJ). Ative notificações do sistema. Faça backup `.json` e restaure depois.
+- **Histórico**: tabela cruzada mês × categoria, com totais por linha e coluna.
+- **Ajustes**: gerencia categorias, armazenamento (arquivo .json), backup automático, senha de acesso (opcional) e notificações.
 
-### Categorias pré-carregadas
+## Armazenamento — onde ficam seus dados
+
+Vá em **Ajustes → Armazenamento** e escolha:
+
+- **Criar arquivo no disco**: o app cria um `orcamento.json` em uma pasta que você escolher. Recomendado: dentro do **OneDrive**, para sincronizar automaticamente entre seus computadores.
+- **Abrir arquivo existente**: se já tem um `.json` de uma instalação anterior ou de outro computador, abra-o aqui.
+
+A partir do vínculo, **toda alteração é gravada no arquivo automaticamente** (cerca de meio segundo após cada mudança). O `localStorage` do navegador continua sendo usado como cache local.
+
+Se a permissão de acesso ao arquivo expirar (acontece após reiniciar o navegador, por design), aparece uma barra amarela no topo pedindo para reautorizar com um clique.
+
+## Backup
+
+- **Manual**: Ajustes → Baixar backup (.json).
+- **Automático**: ative em Ajustes → Backup → "Backup automático". Escolha 1, 7 ou 30 dias. Quando o intervalo é atingido, o app dispara um download automático na próxima abertura.
+
+## Senha de acesso (opcional)
+
+Em **Ajustes → Senha de acesso** você pode definir uma senha local. Quando definida, o app pede senha na abertura. Útil se o notebook é compartilhado.
+
+Importante: **a senha NÃO criptografa o arquivo .json** — ela só bloqueia o acesso pela interface do app. Esquecer a senha não causa perda de dados: basta abrir o `.json` em outro navegador/usuário e usar Ajustes → Senha → Remover.
+
+## Categorias pré-carregadas
 
 **Casa**: Aluguel/Financiamento · Condomínio · Energia · Água · Gás · Internet · Telefone · Supermercado · Padaria/Hortifrúti · Combustível · Transporte · Plano de saúde · Farmácia · Educação · Lazer · Vestuário · Streaming · Cartão de crédito · Outros
 
 **CNPJ**: PIS · Confins · ISS · DARF Prev · FGTS · Salário Secretária · Extra Secretária · Rio Card · Faxina · Bruna · Luz · Condomínio · Vivo · IPTU · ADCONT · Plano de Saúde
 
-### Alertas de vencimento
+## Alertas de vencimento
 
-Para cada despesa, preencha a **data de vencimento**. O app mostra um banner amarelo no Painel quando o vencimento está em 2 dias, 1 dia, no dia (ou já está vencido em até 1 dia). Marque **Pago** no lançamento e o alerta some daquela despesa.
+Para cada despesa, preencha a **data de vencimento**. O app mostra um banner amarelo no Painel quando o vencimento está em 2 dias, 1 dia, no dia ou já está vencido em até 1 dia. Marque **Pago** no lançamento e o alerta some.
 
-Para receber **notificações do sistema** (fora do app), vá em **Ajustes → Ativar notificações**. No iPhone só funciona depois de "Adicionar à Tela de Início".
+Notificações do sistema operacional opcionais em **Ajustes → Alertas de vencimento → Ativar notificações**.
 
-## Hospedar no Netlify Drop
+## Hospedagem
 
-1. Baixe esta pasta como zip e descompacte.
-2. Abra https://app.netlify.com/drop e arraste a **pasta inteira** (não arquivos soltos).
-3. Aguarde 10–20s. Vai aparecer uma URL `https://xxx-xxx.netlify.app` — abra para confirmar.
+Por ser HTML/CSS/JS puro, basta servir os arquivos por HTTPS. Opções:
 
-> Sem cadastro o site fica 24h. Para manter permanente, faça login no Netlify (Google ou email).
+1. **Netlify Drop**: arraste a pasta em https://app.netlify.com/drop.
+2. **Local**: abra `index.html` por um servidor estático (`python3 -m http.server`).
 
-## Instalar no iPhone
+> Importante: a File System Access API exige **HTTPS ou localhost**.
 
-1. Abra a URL **no Safari** (precisa ser Safari no iPhone).
-2. Toque no ícone de compartilhar (□↑).
-3. Toque em **Adicionar à Tela de Início**. Confirme.
-4. Abre em tela cheia como um app.
+## Requisitos
 
-## Instalar no Mac/Windows
+- Navegador: **Chrome ou Edge** no desktop (Windows/Mac/Linux). Versões a partir de 2021.
+- Firefox e Safari funcionam, mas sem a vinculação de arquivo — apenas `localStorage` + backup manual/automático.
 
-1. Abra a URL em Chrome, Edge ou Safari.
-2. Clique no ícone de "instalar" na barra de endereço (geralmente à direita).
+## Privacidade
 
-## Backup e privacidade
-
-- Os dados ficam no `localStorage` do navegador — **privados, no seu aparelho**.
-- Faça backup periódico: **Ajustes → Baixar backup (.json)**. Guarde no iCloud/Drive.
-- Para migrar para outro celular: instale o app no novo, **Ajustes → Restaurar backup**.
-- Excluir uma categoria com histórico **apaga os valores dela em todos os meses anteriores** — exporte backup antes se quiser preservar.
-
-## Funciona offline
-
-Após a primeira visita, o service worker cacheia o app e as bibliotecas. Você pode usar sem internet.
-
-## Problemas comuns
-
-**"Adicionar à Tela de Início" não aparece**  
-Confirme que está no Safari (não Chrome do iPhone).
-
-**Página em branco / fica carregando**  
-Na 1ª visita o app baixa React/Recharts via CDN. Espere 5s. Se persistir, recarregue. Depois funciona offline.
-
-**Os ícones de baixo (Painel/Lançar/Histórico/Ajustes) somem**  
-Atualize a página — o Safari às vezes serve uma versão antiga em cache nos primeiros segundos.
+- Nada vai para servidor.
+- O arquivo `.json` fica no seu disco (e, se você colocar no OneDrive, na sua conta OneDrive — sob seu controle).
+- O cache `localStorage` pode ser limpo pelo navegador a qualquer momento; o arquivo é a fonte de verdade.
