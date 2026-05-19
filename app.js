@@ -122,19 +122,28 @@
     return casa.concat(cnpj);
   }
 
+  function defaultSettings() {
+    return {
+      notifications: false,
+      autoBackup: { enabled: false, intervalDays: 7, lastAt: null },
+      fileLink: { name: null, linkedAt: null }
+    };
+  }
   function makeEmptyState() {
     return {
       version: SCHEMA_VERSION,
       categories: makeDefaultCategories(),
       entries: {},
       meta: {},
-      settings: { notifications: false }
+      settings: defaultSettings()
     };
   }
 
   function migrateState(parsed) {
     if (!parsed.meta || typeof parsed.meta !== 'object') parsed.meta = {};
-    if (!parsed.settings || typeof parsed.settings !== 'object') parsed.settings = { notifications: false };
+    if (!parsed.settings || typeof parsed.settings !== 'object') parsed.settings = defaultSettings();
+    if (!parsed.settings.autoBackup) parsed.settings.autoBackup = { enabled: false, intervalDays: 7, lastAt: null };
+    if (!parsed.settings.fileLink) parsed.settings.fileLink = { name: null, linkedAt: null };
     var changed = false;
     // ensure all categories have account; legacy => 'casa'
     parsed.categories.forEach(function (c) {
@@ -180,6 +189,89 @@
       console.error('Falha ao salvar (storage cheio?):', e);
       return false;
     }
+  }
+
+  // ───────────────────────── IndexedDB (file handle) ─────────────────────────
+  var IDB_NAME = 'orcamento-handles';
+  var IDB_STORE = 'handles';
+
+  function openHandleDB() {
+    return new Promise(function (resolve, reject) {
+      var req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error); };
+    });
+  }
+  function idbGet(key) {
+    return openHandleDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(IDB_STORE, 'readonly');
+        var r = tx.objectStore(IDB_STORE).get(key);
+        r.onsuccess = function () { resolve(r.result); };
+        r.onerror = function () { reject(r.error); };
+      });
+    });
+  }
+  function idbSet(key, value) {
+    return openHandleDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(IDB_STORE, 'readwrite');
+        var r = tx.objectStore(IDB_STORE).put(value, key);
+        r.onsuccess = function () { resolve(); };
+        r.onerror = function () { reject(r.error); };
+      });
+    });
+  }
+  function idbDel(key) {
+    return openHandleDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(IDB_STORE, 'readwrite');
+        var r = tx.objectStore(IDB_STORE).delete(key);
+        r.onsuccess = function () { resolve(); };
+        r.onerror = function () { reject(r.error); };
+      });
+    });
+  }
+
+  // ───────────────────────── File System Access ─────────────────────────
+  function fsSupported() { return typeof window.showSaveFilePicker === 'function'; }
+
+  function pickSaveFile(suggestedName) {
+    return window.showSaveFilePicker({
+      suggestedName: suggestedName || 'orcamento.json',
+      types: [{ description: 'Orçamento JSON', accept: { 'application/json': ['.json'] } }]
+    });
+  }
+  function pickOpenFile() {
+    return window.showOpenFilePicker({
+      multiple: false,
+      types: [{ description: 'Orçamento JSON', accept: { 'application/json': ['.json'] } }]
+    }).then(function (arr) { return arr[0]; });
+  }
+  function ensurePermission(handle, mode) {
+    if (!handle || !handle.queryPermission) return Promise.resolve(false);
+    var opts = { mode: mode || 'readwrite' };
+    return handle.queryPermission(opts).then(function (p) {
+      if (p === 'granted') return true;
+      return handle.requestPermission(opts).then(function (p2) { return p2 === 'granted'; });
+    });
+  }
+  function readHandleJSON(handle) {
+    return handle.getFile().then(function (file) {
+      return file.text().then(function (text) {
+        if (!text || !text.trim()) return null;
+        return JSON.parse(text);
+      });
+    });
+  }
+  function writeHandleJSON(handle, data) {
+    return handle.createWritable().then(function (w) {
+      return w.write(JSON.stringify(data, null, 2)).then(function () { return w.close(); });
+    });
   }
 
   // ───────────────────────── helpers ─────────────────────────
@@ -823,9 +915,10 @@
     var notify = props.notify;
     var onLogout = props.onLogout;
     var onAuthChanged = props.onAuthChanged;
+    var fileApi = props.fileApi || { supported: false };
     var fileRef = useRef(null);
 
-    var pwModeS = useState(null); // 'change' | 'remove' | null
+    var pwModeS = useState(null); // 'create' | 'change' | 'remove' | null
     var pwMode = pwModeS[0], setPwMode = pwModeS[1];
     var curPwS = useState(''); var curPw = curPwS[0], setCurPw = curPwS[1];
     var newPwS = useState(''); var newPw = newPwS[0], setNewPw = newPwS[1];
@@ -833,6 +926,20 @@
 
     function resetPwForm() {
       setCurPw(''); setNewPw(''); setNewPw2(''); setPwMode(null);
+    }
+
+    function createPassword() {
+      if (loadAuth()) { notify('Já existe uma senha.'); return; }
+      if (newPw.length < 4) { notify('Senha deve ter ao menos 4 caracteres.'); return; }
+      if (newPw !== newPw2) { notify('As senhas não conferem.'); return; }
+      var salt = randomSalt();
+      hashPassword(newPw, salt).then(function (hash) {
+        saveAuth({ salt: salt, hash: hash });
+        startSession();
+        if (onAuthChanged) onAuthChanged();
+        resetPwForm();
+        notify('Senha criada.');
+      });
     }
 
     function changePassword() {
@@ -861,8 +968,25 @@
         endSession();
         if (onAuthChanged) onAuthChanged();
         resetPwForm();
-        notify('Senha removida. Será pedida nova senha no próximo acesso.');
-        if (onLogout) onLogout();
+        notify('Senha removida.');
+      });
+    }
+
+    function toggleAutoBackup() {
+      setState(function (prev) {
+        var ab = Object.assign({ enabled: false, intervalDays: 7, lastAt: null }, prev.settings.autoBackup || {});
+        ab.enabled = !ab.enabled;
+        if (ab.enabled && !ab.lastAt) ab.lastAt = null; // garante 1ª execução
+        var s = Object.assign({}, prev.settings || {}, { autoBackup: ab });
+        return Object.assign({}, prev, { settings: s });
+      });
+    }
+    function setAutoBackupInterval(days) {
+      setState(function (prev) {
+        var ab = Object.assign({ enabled: false, intervalDays: 7, lastAt: null }, prev.settings.autoBackup || {});
+        ab.intervalDays = days;
+        var s = Object.assign({}, prev.settings || {}, { autoBackup: ab });
+        return Object.assign({}, prev, { settings: s });
       });
     }
     var ns = useState('');
@@ -983,7 +1107,7 @@
                 categories: data.categories,
                 entries: data.entries,
                 meta: data.meta || {},
-                settings: data.settings || { notifications: false }
+                settings: data.settings || defaultSettings()
               });
               setState(restored);
               setConfirm(null);
@@ -1087,11 +1211,45 @@
         }))
       ]),
 
+      h('div', { key: 'fs', className: 'card' }, (function () {
+        var ab = state.settings.autoBackup || { enabled: false, intervalDays: 7, lastAt: null };
+        var linkName = (state.settings.fileLink && state.settings.fileLink.name) || (fileApi.handle && fileApi.handle.name) || null;
+        var children = [
+          h('h2', { key: 1 }, 'Armazenamento'),
+          h('p', { key: 2, style: { fontSize: 13, color: 'var(--muted)', marginTop: 0 } },
+            'Vincule um arquivo .json no seu computador (por exemplo dentro da pasta OneDrive). O app passa a salvar nele a cada alteração — assim seus dados ficam fora do navegador e o OneDrive sincroniza automaticamente.')
+        ];
+        if (!fileApi.supported) {
+          children.push(h('p', { key: 3, style: { fontSize: 13, color: 'var(--warn)', margin: 0 } },
+            'Seu navegador não suporta vinculação de arquivo. Use Chrome ou Edge no desktop.'));
+        } else if (linkName) {
+          children.push(h('p', { key: 3, style: { fontSize: 13, margin: '0 0 8px' } }, [
+            h('strong', { key: 1 }, 'Vinculado: '), linkName,
+            fileApi.pendingReauth ? h('span', { key: 2, style: { color: 'var(--warn)', marginLeft: 8 } }, '(precisa reautorizar)') : null
+          ]));
+          children.push(h('div', { key: 4, className: 'row', style: { gap: 8, flexWrap: 'wrap' } }, [
+            fileApi.pendingReauth
+              ? h('button', { key: 1, className: 'btn primary', onClick: fileApi.reauthorize }, 'Reautorizar acesso')
+              : h('button', { key: 1, className: 'btn', onClick: fileApi.reload }, 'Recarregar do arquivo'),
+            h('button', { key: 2, className: 'btn', onClick: fileApi.linkNew }, 'Trocar arquivo'),
+            h('button', { key: 3, className: 'btn ghost', onClick: fileApi.unlink, style: { color: 'var(--danger)' } }, 'Desvincular')
+          ]));
+        } else {
+          children.push(h('div', { key: 3, className: 'row', style: { gap: 8, flexWrap: 'wrap' } }, [
+            h('button', { key: 1, className: 'btn primary', onClick: fileApi.linkNew }, 'Criar arquivo no disco'),
+            h('button', { key: 2, className: 'btn', onClick: fileApi.linkExisting }, 'Abrir arquivo existente')
+          ]));
+          children.push(h('p', { key: 4, className: 'help' },
+            'Recomendado: salve em uma pasta do OneDrive para sincronizar entre seus dispositivos.'));
+        }
+        return children;
+      })()),
+
       h('div', { key: 'bk', className: 'card' }, [
         h('h2', { key: 1 }, 'Backup'),
         h('p', { key: 2, style: { fontSize: 13, color: 'var(--muted)', marginTop: 0 } },
-          'Os dados ficam só neste dispositivo. Faça backup periodicamente e guarde no iCloud/Drive. Para migrar para outro celular, restaure o backup lá.'),
-        h('div', { key: 3, className: 'row', style: { gap: 8, flexWrap: 'wrap' } }, [
+          'Mesmo com arquivo vinculado, manter cópias periódicas é recomendado.'),
+        h('div', { key: 3, className: 'row', style: { gap: 8, flexWrap: 'wrap', marginBottom: 12 } }, [
           h('button', { key: 1, className: 'btn primary', onClick: exportBackup }, [h(IconDownload, { key: 1 }), 'Baixar backup (.json)']),
           h('button', { key: 2, className: 'btn', onClick: function () { fileRef.current && fileRef.current.click(); } }, [h(IconUpload, { key: 1 }), 'Restaurar backup']),
           h('input', {
@@ -1102,49 +1260,105 @@
               e.target.value = '';
             }
           })
-        ])
+        ]),
+        h('div', { key: 4, style: { borderTop: '1px solid var(--border)', paddingTop: 10 } }, (function () {
+          var ab = state.settings.autoBackup || { enabled: false, intervalDays: 7, lastAt: null };
+          return [
+            h('div', { key: 1, className: 'row between', style: { marginBottom: 8 } }, [
+              h('div', { key: 1 }, [
+                h('div', { key: 1, style: { fontSize: 13, fontWeight: 600 } }, 'Backup automático'),
+                h('div', { key: 2, style: { fontSize: 12, color: 'var(--muted)' } },
+                  ab.lastAt ? 'Último: ' + new Date(ab.lastAt).toLocaleString('pt-BR') : 'Nunca executado')
+              ]),
+              h('button', {
+                key: 2, className: 'btn ' + (ab.enabled ? 'primary' : ''),
+                onClick: toggleAutoBackup
+              }, ab.enabled ? 'Ativado' : 'Desativado')
+            ]),
+            ab.enabled ? h('div', { key: 2, className: 'row', style: { gap: 6, flexWrap: 'wrap' } }, [
+              h('span', { key: 0, style: { fontSize: 13, color: 'var(--muted)', alignSelf: 'center' } }, 'A cada:'),
+              h('button', { key: 1, className: 'btn ' + (ab.intervalDays === 1 ? 'primary' : ''), onClick: function () { setAutoBackupInterval(1); } }, '1 dia'),
+              h('button', { key: 7, className: 'btn ' + (ab.intervalDays === 7 ? 'primary' : ''), onClick: function () { setAutoBackupInterval(7); } }, '7 dias'),
+              h('button', { key: 30, className: 'btn ' + (ab.intervalDays === 30 ? 'primary' : ''), onClick: function () { setAutoBackupInterval(30); } }, '30 dias')
+            ]) : null,
+            ab.enabled ? h('p', { key: 3, className: 'help' },
+              'Ao atingir o intervalo, um download .json é gerado automaticamente quando você abre o app.') : null
+          ];
+        })())
       ]),
 
-      h('div', { key: 'sec', className: 'card' }, [
-        h('h2', { key: 1 }, 'Segurança'),
-        h('p', { key: 2, style: { fontSize: 13, color: 'var(--muted)', marginTop: 0 } },
-          'Senha local protege o acesso ao app neste dispositivo. Não há recuperação — anote em local seguro.'),
-        pwMode === null ? h('div', { key: 3, className: 'row', style: { gap: 8, flexWrap: 'wrap' } }, [
-          h('button', { key: 1, className: 'btn', onClick: function () { setPwMode('change'); } }, 'Alterar senha'),
-          h('button', { key: 2, className: 'btn ghost', onClick: function () { setPwMode('remove'); }, style: { color: 'var(--danger)' } }, 'Remover senha'),
-          h('button', { key: 3, className: 'btn ghost', onClick: onLogout }, 'Sair')
-        ]) : null,
-        pwMode === 'change' ? h('div', { key: 4 }, [
-          h('label', { key: 1, className: 'field' }, [
-            h('span', { key: 1, className: 'lab' }, 'Senha atual'),
-            h('input', { key: 2, type: 'password', value: curPw, onChange: function (e) { setCurPw(e.target.value); } })
-          ]),
-          h('label', { key: 2, className: 'field' }, [
-            h('span', { key: 1, className: 'lab' }, 'Nova senha'),
-            h('input', { key: 2, type: 'password', value: newPw, onChange: function (e) { setNewPw(e.target.value); } })
-          ]),
-          h('label', { key: 3, className: 'field' }, [
-            h('span', { key: 1, className: 'lab' }, 'Confirmar nova senha'),
-            h('input', { key: 2, type: 'password', value: newPw2, onChange: function (e) { setNewPw2(e.target.value); } })
-          ]),
-          h('div', { key: 4, className: 'row', style: { gap: 8 } }, [
-            h('button', { key: 1, className: 'btn primary', onClick: changePassword }, 'Salvar nova senha'),
-            h('button', { key: 2, className: 'btn ghost', onClick: resetPwForm }, 'Cancelar')
-          ])
-        ]) : null,
-        pwMode === 'remove' ? h('div', { key: 5 }, [
-          h('p', { key: 0, style: { fontSize: 13, color: 'var(--danger)' } },
-            'Remover a senha deixará o app sem proteção. Você terá que criar uma nova no próximo acesso.'),
-          h('label', { key: 1, className: 'field' }, [
-            h('span', { key: 1, className: 'lab' }, 'Confirme com a senha atual'),
-            h('input', { key: 2, type: 'password', value: curPw, onChange: function (e) { setCurPw(e.target.value); } })
-          ]),
-          h('div', { key: 2, className: 'row', style: { gap: 8 } }, [
-            h('button', { key: 1, className: 'btn danger', onClick: removePassword }, 'Remover senha'),
-            h('button', { key: 2, className: 'btn ghost', onClick: resetPwForm }, 'Cancelar')
-          ])
-        ]) : null
-      ]),
+      h('div', { key: 'sec', className: 'card' }, (function () {
+        var hasPwd = !!loadAuth();
+        var rows = [
+          h('h2', { key: 1 }, 'Senha de acesso (opcional)'),
+          h('p', { key: 2, style: { fontSize: 13, color: 'var(--muted)', marginTop: 0 } },
+            hasPwd
+              ? 'Senha local protege o acesso ao app. Os dados continuam salvos em arquivo — perder a senha NÃO apaga os dados; você pode remover/redefinir aqui.'
+              : 'Sem senha configurada. Útil se o notebook é compartilhado.')
+        ];
+        if (pwMode === null) {
+          rows.push(h('div', { key: 3, className: 'row', style: { gap: 8, flexWrap: 'wrap' } },
+            hasPwd ? [
+              h('button', { key: 1, className: 'btn', onClick: function () { setPwMode('change'); } }, 'Alterar senha'),
+              h('button', { key: 2, className: 'btn ghost', onClick: function () { setPwMode('remove'); }, style: { color: 'var(--danger)' } }, 'Remover senha'),
+              h('button', { key: 3, className: 'btn ghost', onClick: onLogout }, 'Sair')
+            ] : [
+              h('button', { key: 1, className: 'btn primary', onClick: function () { setPwMode('create'); } }, 'Definir senha')
+            ]
+          ));
+        }
+        if (pwMode === 'create') {
+          rows.push(h('div', { key: 4 }, [
+            h('label', { key: 1, className: 'field' }, [
+              h('span', { key: 1, className: 'lab' }, 'Nova senha'),
+              h('input', { key: 2, type: 'password', value: newPw, onChange: function (e) { setNewPw(e.target.value); } })
+            ]),
+            h('label', { key: 2, className: 'field' }, [
+              h('span', { key: 1, className: 'lab' }, 'Confirmar senha'),
+              h('input', { key: 2, type: 'password', value: newPw2, onChange: function (e) { setNewPw2(e.target.value); } })
+            ]),
+            h('div', { key: 3, className: 'row', style: { gap: 8 } }, [
+              h('button', { key: 1, className: 'btn primary', onClick: createPassword }, 'Criar senha'),
+              h('button', { key: 2, className: 'btn ghost', onClick: resetPwForm }, 'Cancelar')
+            ])
+          ]));
+        }
+        if (pwMode === 'change') {
+          rows.push(h('div', { key: 5 }, [
+            h('label', { key: 1, className: 'field' }, [
+              h('span', { key: 1, className: 'lab' }, 'Senha atual'),
+              h('input', { key: 2, type: 'password', value: curPw, onChange: function (e) { setCurPw(e.target.value); } })
+            ]),
+            h('label', { key: 2, className: 'field' }, [
+              h('span', { key: 1, className: 'lab' }, 'Nova senha'),
+              h('input', { key: 2, type: 'password', value: newPw, onChange: function (e) { setNewPw(e.target.value); } })
+            ]),
+            h('label', { key: 3, className: 'field' }, [
+              h('span', { key: 1, className: 'lab' }, 'Confirmar nova senha'),
+              h('input', { key: 2, type: 'password', value: newPw2, onChange: function (e) { setNewPw2(e.target.value); } })
+            ]),
+            h('div', { key: 4, className: 'row', style: { gap: 8 } }, [
+              h('button', { key: 1, className: 'btn primary', onClick: changePassword }, 'Salvar nova senha'),
+              h('button', { key: 2, className: 'btn ghost', onClick: resetPwForm }, 'Cancelar')
+            ])
+          ]));
+        }
+        if (pwMode === 'remove') {
+          rows.push(h('div', { key: 6 }, [
+            h('p', { key: 0, style: { fontSize: 13, color: 'var(--muted)' } },
+              'Após remover, o app entra direto sem pedir senha. Os dados continuam intactos.'),
+            h('label', { key: 1, className: 'field' }, [
+              h('span', { key: 1, className: 'lab' }, 'Confirme com a senha atual'),
+              h('input', { key: 2, type: 'password', value: curPw, onChange: function (e) { setCurPw(e.target.value); } })
+            ]),
+            h('div', { key: 2, className: 'row', style: { gap: 8 } }, [
+              h('button', { key: 1, className: 'btn danger', onClick: removePassword }, 'Remover senha'),
+              h('button', { key: 2, className: 'btn ghost', onClick: resetPwForm }, 'Cancelar')
+            ])
+          ]));
+        }
+        return rows;
+      })()),
 
       h('div', { key: 'info', className: 'card' }, [
         h('h2', { key: 1 }, 'Sobre'),
@@ -1228,17 +1442,32 @@
         }, busy ? 'Aguarde...' : (isSetup ? 'Criar senha e entrar' : 'Entrar')),
         h('p', { key: 7, className: 'help', style: { marginTop: 14 } },
           isSetup
-            ? 'A senha não pode ser recuperada. Anote em local seguro.'
-            : 'Senha esquecida? Você pode redefinir limpando os dados do navegador (perde também os lançamentos).')
+            ? 'A senha protege apenas o acesso. Os lançamentos ficam salvos em arquivo .json no seu computador.'
+            : 'Senha esquecida? Os dados continuam no arquivo .json vinculado — você pode abri-lo manualmente e redefinir a senha pelos Ajustes.')
       ])
     );
   }
 
   // ───────────────────────── App ─────────────────────────
+  function exportStateAsFile(state, suffix) {
+    var blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    var d = new Date();
+    var stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+    a.href = url;
+    a.download = 'orcamento-backup-' + stamp + (suffix ? '-' + suffix : '') + '.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
   function App() {
     var auths = useState(loadAuth);
     var auth = auths[0], setAuth = auths[1];
-    var authedS = useState(function () { return !!loadAuth() && hasSession(); });
+    // Sem senha configurada => entra direto. Com senha => exige sessão.
+    var authedS = useState(function () { return !loadAuth() || hasSession(); });
     var authed = authedS[0], setAuthed = authedS[1];
 
     var ss = useState(loadState);
@@ -1248,16 +1477,102 @@
     var toast = useToast();
     var notify = toast[0];
 
+    // File System Access state
+    var fhs = useState(null);
+    var fileHandle = fhs[0], setFileHandle = fhs[1];
+    var fhReadyS = useState(false);
+    var fhReady = fhReadyS[0], setFhReady = fhReadyS[1];
+    var pendingReauthS = useState(false);
+    var pendingReauth = pendingReauthS[0], setPendingReauth = pendingReauthS[1];
+
+    var writeTimer = useRef(null);
+    var skipNextWriteRef = useRef(false);
+
     function handleLogout() {
       endSession();
-      setAuthed(false);
+      if (loadAuth()) setAuthed(false);
+      else notify('Nenhuma senha configurada.');
     }
 
+    // Tentativa silenciosa de recuperar handle ao iniciar.
+    useEffect(function () {
+      var cancelled = false;
+      idbGet('primary').then(function (handle) {
+        if (cancelled || !handle) return;
+        return handle.queryPermission({ mode: 'readwrite' }).then(function (perm) {
+          if (cancelled) return;
+          if (perm === 'granted') {
+            setFileHandle(handle);
+            // Tentar carregar conteúdo do arquivo (fonte de verdade)
+            readHandleJSON(handle).then(function (data) {
+              if (cancelled || !data) { setFhReady(true); return; }
+              if (!Array.isArray(data.categories) || typeof data.entries !== 'object') {
+                setFhReady(true); return;
+              }
+              skipNextWriteRef.current = true;
+              setState(migrateState({
+                version: data.version || 1,
+                categories: data.categories,
+                entries: data.entries,
+                meta: data.meta || {},
+                settings: data.settings || defaultSettings()
+              }));
+              setFhReady(true);
+            }).catch(function () { setFhReady(true); });
+          } else {
+            setFileHandle(handle);
+            setPendingReauth(true);
+            setFhReady(true);
+          }
+        });
+      }).catch(function () {});
+    }, []);
+
+    // Salvar em localStorage sempre.
     useEffect(function () {
       if (!authed) return;
       var ok = saveState(state);
       if (!ok) notify('Atenção: não foi possível salvar (storage cheio?).');
     }, [state, authed]);
+
+    // Salvar no arquivo vinculado (debounced).
+    useEffect(function () {
+      if (!authed || !fileHandle || !fhReady || pendingReauth) return;
+      if (skipNextWriteRef.current) { skipNextWriteRef.current = false; return; }
+      if (writeTimer.current) clearTimeout(writeTimer.current);
+      writeTimer.current = setTimeout(function () {
+        ensurePermission(fileHandle, 'readwrite').then(function (granted) {
+          if (!granted) { setPendingReauth(true); return; }
+          writeHandleJSON(fileHandle, state).catch(function (err) {
+            console.warn('Falha ao gravar no arquivo:', err);
+            notify('Falha ao gravar no arquivo vinculado.');
+          });
+        });
+      }, 500);
+    }, [state, fileHandle, fhReady, pendingReauth, authed]);
+
+    // Backup automático periódico.
+    useEffect(function () {
+      if (!authed) return;
+      var ab = state.settings && state.settings.autoBackup;
+      if (!ab || !ab.enabled) return;
+      var interval = Math.max(1, Number(ab.intervalDays) || 7);
+      var last = ab.lastAt ? new Date(ab.lastAt).getTime() : 0;
+      var dueAt = last + interval * 86400000;
+      var now = Date.now();
+      if (now >= dueAt) {
+        try {
+          exportStateAsFile(state, 'auto');
+          setState(function (prev) {
+            var s = Object.assign({}, prev.settings || {}, {
+              autoBackup: Object.assign({}, prev.settings.autoBackup, { lastAt: new Date().toISOString() })
+            });
+            return Object.assign({}, prev, { settings: s });
+          });
+          notify('Backup automático gerado.');
+        } catch (e) {}
+      }
+    }, [state.settings && state.settings.autoBackup && state.settings.autoBackup.enabled, authed]);
 
     var alerts = useMemo(function () {
       return authed ? computeAlerts(state) : [];
@@ -1270,6 +1585,121 @@
       }
     }, [alerts, state.settings, authed]);
 
+    function linkNewFile() {
+      if (!fsSupported()) { notify('Navegador sem suporte. Use Chrome ou Edge no desktop.'); return; }
+      pickSaveFile('orcamento.json').then(function (handle) {
+        return ensurePermission(handle, 'readwrite').then(function (ok) {
+          if (!ok) { notify('Permissão negada.'); return; }
+          return writeHandleJSON(handle, state).then(function () {
+            return idbSet('primary', handle).then(function () {
+              setFileHandle(handle);
+              setPendingReauth(false);
+              setFhReady(true);
+              setState(function (prev) {
+                var s = Object.assign({}, prev.settings || {}, {
+                  fileLink: { name: handle.name, linkedAt: new Date().toISOString() }
+                });
+                return Object.assign({}, prev, { settings: s });
+              });
+              notify('Arquivo vinculado. Salvamento automático ativo.');
+            });
+          });
+        });
+      }).catch(function (err) {
+        if (err && err.name === 'AbortError') return;
+        notify('Não foi possível vincular o arquivo.');
+      });
+    }
+
+    function linkExistingFile() {
+      if (!fsSupported()) { notify('Navegador sem suporte. Use Chrome ou Edge no desktop.'); return; }
+      pickOpenFile().then(function (handle) {
+        return ensurePermission(handle, 'readwrite').then(function (ok) {
+          if (!ok) { notify('Permissão negada.'); return; }
+          return readHandleJSON(handle).then(function (data) {
+            if (!data || !Array.isArray(data.categories) || typeof data.entries !== 'object') {
+              notify('Arquivo inválido.'); return;
+            }
+            return idbSet('primary', handle).then(function () {
+              skipNextWriteRef.current = true;
+              var restored = migrateState({
+                version: data.version || 1,
+                categories: data.categories,
+                entries: data.entries,
+                meta: data.meta || {},
+                settings: data.settings || defaultSettings()
+              });
+              restored.settings.fileLink = { name: handle.name, linkedAt: new Date().toISOString() };
+              setState(restored);
+              setFileHandle(handle);
+              setPendingReauth(false);
+              setFhReady(true);
+              notify('Arquivo carregado e vinculado.');
+            });
+          });
+        });
+      }).catch(function (err) {
+        if (err && err.name === 'AbortError') return;
+        notify('Não foi possível abrir o arquivo.');
+      });
+    }
+
+    function unlinkFile() {
+      idbDel('primary').then(function () {
+        setFileHandle(null);
+        setPendingReauth(false);
+        setState(function (prev) {
+          var s = Object.assign({}, prev.settings || {}, {
+            fileLink: { name: null, linkedAt: null }
+          });
+          return Object.assign({}, prev, { settings: s });
+        });
+        notify('Arquivo desvinculado. Dados continuam no navegador.');
+      });
+    }
+
+    function reauthorizeFile() {
+      if (!fileHandle) return;
+      ensurePermission(fileHandle, 'readwrite').then(function (ok) {
+        if (!ok) { notify('Permissão negada.'); return; }
+        setPendingReauth(false);
+        readHandleJSON(fileHandle).then(function (data) {
+          if (data && Array.isArray(data.categories) && typeof data.entries === 'object') {
+            skipNextWriteRef.current = true;
+            setState(migrateState({
+              version: data.version || 1,
+              categories: data.categories,
+              entries: data.entries,
+              meta: data.meta || {},
+              settings: data.settings || defaultSettings()
+            }));
+          }
+          notify('Arquivo reautorizado.');
+        }).catch(function () { notify('Arquivo reautorizado.'); });
+      });
+    }
+
+    function reloadFromFile() {
+      if (!fileHandle) return;
+      ensurePermission(fileHandle, 'readwrite').then(function (ok) {
+        if (!ok) { setPendingReauth(true); return; }
+        return readHandleJSON(fileHandle).then(function (data) {
+          if (!data || !Array.isArray(data.categories) || typeof data.entries !== 'object') {
+            notify('Arquivo inválido.'); return;
+          }
+          skipNextWriteRef.current = true;
+          setState(migrateState({
+            version: data.version || 1,
+            categories: data.categories,
+            entries: data.entries,
+            meta: data.meta || {},
+            settings: data.settings || defaultSettings()
+          }));
+          notify('Dados recarregados do arquivo.');
+        });
+      });
+    }
+
     if (!authed) {
       return h(React.Fragment, null, [
         h(LoginScreen, {
@@ -1281,18 +1711,52 @@
       ]);
     }
 
+    var fileApi = {
+      supported: fsSupported(),
+      handle: fileHandle,
+      pendingReauth: pendingReauth,
+      linkNew: linkNewFile,
+      linkExisting: linkExistingFile,
+      unlink: unlinkFile,
+      reauthorize: reauthorizeFile,
+      reload: reloadFromFile
+    };
+
     var content;
     if (tab === 'dash') content = h(Dashboard, { state: state, alerts: alerts });
     else if (tab === 'casa') content = h(EntryEditor, { state: state, setState: setState, account: 'casa', notify: notify });
     else if (tab === 'cnpj') content = h(EntryEditor, { state: state, setState: setState, account: 'cnpj', notify: notify });
     else if (tab === 'hist') content = h(History, { state: state });
-    else if (tab === 'set') content = h(Settings, { state: state, setState: setState, notify: notify, onLogout: handleLogout, onAuthChanged: function () { setAuth(loadAuth()); } });
+    else if (tab === 'set') content = h(Settings, {
+      state: state, setState: setState, notify: notify,
+      onLogout: handleLogout,
+      onAuthChanged: function () { setAuth(loadAuth()); setAuthed(!loadAuth() || hasSession()); },
+      fileApi: fileApi
+    });
+
+    var hasPwd = !!auth;
+    var subText = monthLabelLong(currentMonthKey()) +
+      (fileHandle ? ' · arquivo: ' + (state.settings.fileLink && state.settings.fileLink.name || fileHandle.name) : ' · dados locais');
 
     return h(React.Fragment, null, [
+      pendingReauth ? h('div', {
+        key: 'reauth',
+        style: {
+          background: '#b45309', color: '#fff', padding: '10px 16px',
+          fontSize: 13, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12
+        }
+      }, [
+        h('span', { key: 1 }, 'Acesso ao arquivo vinculado precisa ser reautorizado.'),
+        h('button', {
+          key: 2,
+          onClick: reauthorizeFile,
+          style: { background: '#fff', color: '#b45309', border: 0, padding: '6px 12px', borderRadius: 6, cursor: 'pointer', font: 'inherit', fontWeight: 600 }
+        }, 'Reautorizar')
+      ]) : null,
       h('header', { key: 1, className: 'appbar' }, [
         h('h1', { key: 1 }, 'Orçamento da Família'),
-        h('div', { key: 2, className: 'sub' }, monthLabelLong(currentMonthKey()) + ' · dados privados neste dispositivo'),
-        h('button', { key: 3, className: 'logout-btn', onClick: handleLogout, 'aria-label': 'Sair' }, 'Sair')
+        h('div', { key: 2, className: 'sub' }, subText),
+        hasPwd ? h('button', { key: 3, className: 'logout-btn', onClick: handleLogout, 'aria-label': 'Sair' }, 'Sair') : null
       ]),
       h('main', { key: 2 }, content),
       h('nav', { key: 3, className: 'bottombar' }, [
