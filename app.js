@@ -15,7 +15,54 @@
 
   // ───────────────────────── persistência ─────────────────────────
   var STORAGE_KEY = 'orcamento-familia-v1';
+  var AUTH_KEY = 'orcamento-familia-auth-v1';
+  var SESSION_KEY = 'orcamento-familia-session-v1';
   var SCHEMA_VERSION = 2;
+
+  // ───────────────────────── autenticação local ─────────────────────────
+  function randomSalt() {
+    var bytes = new Uint8Array(16);
+    (window.crypto || window.msCrypto).getRandomValues(bytes);
+    var s = '';
+    for (var i = 0; i < bytes.length; i++) s += bytes[i].toString(16).padStart(2, '0');
+    return s;
+  }
+
+  function hashPassword(password, salt) {
+    var enc = new TextEncoder().encode(salt + '|' + password);
+    return crypto.subtle.digest('SHA-256', enc).then(function (buf) {
+      var arr = new Uint8Array(buf);
+      var s = '';
+      for (var i = 0; i < arr.length; i++) s += arr[i].toString(16).padStart(2, '0');
+      return s;
+    });
+  }
+
+  function loadAuth() {
+    try {
+      var raw = localStorage.getItem(AUTH_KEY);
+      if (!raw) return null;
+      var p = JSON.parse(raw);
+      if (!p || !p.salt || !p.hash) return null;
+      return p;
+    } catch (e) { return null; }
+  }
+  function saveAuth(auth) {
+    try { localStorage.setItem(AUTH_KEY, JSON.stringify(auth)); return true; }
+    catch (e) { return false; }
+  }
+  function clearAuth() {
+    try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
+  }
+  function hasSession() {
+    try { return sessionStorage.getItem(SESSION_KEY) === '1'; } catch (e) { return false; }
+  }
+  function startSession() {
+    try { sessionStorage.setItem(SESSION_KEY, '1'); } catch (e) {}
+  }
+  function endSession() {
+    try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
+  }
 
   var DEFAULT_PALETTE = [
     '#047857', '#0ea5e9', '#f59e0b', '#ef4444', '#8b5cf6',
@@ -464,7 +511,7 @@
           totalLastMonth > 0 ? h('div', {
             key: 3,
             className: 'delta ' + (deltaPct >= 0 ? 'up' : 'down')
-          }, (deltaPct >= 0 ? '▲ +' : '▼ ') + deltaPct.toFixed(1) + '% vs mês anterior') : null
+          }, (deltaPct >= 0 ? '▲ +' : '▼ ') + Math.abs(deltaPct).toFixed(1) + '% vs mês anterior') : null
         ]),
         h('div', { key: 2, className: 'kpi' }, [
           h('div', { key: 1, className: 'label' }, 'Total em ' + thisYear),
@@ -511,7 +558,7 @@
               ),
               h(RC.CartesianGrid, { key: 2, strokeDasharray: '3 3', stroke: 'rgba(127,127,127,0.2)' }),
               h(RC.XAxis, { key: 3, dataKey: 'mes', fontSize: 11, tickMargin: 4 }),
-              h(RC.YAxis, { key: 4, fontSize: 11, tickFormatter: function (v) { return 'R$' + Math.round(v / 100) / 10 + 'k'; }, width: 50 }),
+              h(RC.YAxis, { key: 4, fontSize: 11, tickFormatter: function (v) { return v >= 1000 ? 'R$' + Math.round(v / 100) / 10 + 'k' : 'R$' + v; }, width: 50 }),
               h(RC.Tooltip, { key: 5, formatter: function (v) { return fmtBRL(v); }, labelStyle: { color: '#333' } }),
               h(RC.Area, { key: 6, type: 'monotone', dataKey: 'total', stroke: '#047857', strokeWidth: 2, fill: 'url(#gEvo)' })
             ])
@@ -527,7 +574,7 @@
               h(RC.ResponsiveContainer, { width: '100%', height: '100%' },
                 h(RC.BarChart, { data: byCategoryThisMonth, layout: 'vertical', margin: { top: 5, right: 10, left: 0, bottom: 5 } }, [
                   h(RC.CartesianGrid, { key: 1, strokeDasharray: '3 3', stroke: 'rgba(127,127,127,0.2)' }),
-                  h(RC.XAxis, { key: 2, type: 'number', fontSize: 11, tickFormatter: function (v) { return 'R$' + Math.round(v / 100) / 10 + 'k'; } }),
+                  h(RC.XAxis, { key: 2, type: 'number', fontSize: 11, tickFormatter: function (v) { return v >= 1000 ? 'R$' + Math.round(v / 100) / 10 + 'k' : 'R$' + v; } }),
                   h(RC.YAxis, { key: 3, type: 'category', dataKey: 'name', fontSize: 11, width: 120 }),
                   h(RC.Tooltip, { key: 4, formatter: function (v) { return fmtBRL(v); } }),
                   h(RC.Bar, { key: 5, dataKey: 'value', radius: [0, 6, 6, 0] },
@@ -573,7 +620,7 @@
         m[c.id] = entry[c.id] ? fmtNumberInput(entry[c.id]) : '';
       });
       setLocal(m);
-    }, [month, account, state.categories.length]);
+    }, [month, account, cats]);
 
     function commitValue(catId, str) {
       var num = parseBRLInput(str);
@@ -774,7 +821,50 @@
     var state = props.state;
     var setState = props.setState;
     var notify = props.notify;
+    var onLogout = props.onLogout;
+    var onAuthChanged = props.onAuthChanged;
     var fileRef = useRef(null);
+
+    var pwModeS = useState(null); // 'change' | 'remove' | null
+    var pwMode = pwModeS[0], setPwMode = pwModeS[1];
+    var curPwS = useState(''); var curPw = curPwS[0], setCurPw = curPwS[1];
+    var newPwS = useState(''); var newPw = newPwS[0], setNewPw = newPwS[1];
+    var newPw2S = useState(''); var newPw2 = newPw2S[0], setNewPw2 = newPw2S[1];
+
+    function resetPwForm() {
+      setCurPw(''); setNewPw(''); setNewPw2(''); setPwMode(null);
+    }
+
+    function changePassword() {
+      var auth = loadAuth();
+      if (!auth) { notify('Sem senha configurada.'); return; }
+      if (newPw.length < 4) { notify('Nova senha deve ter ao menos 4 caracteres.'); return; }
+      if (newPw !== newPw2) { notify('As senhas não conferem.'); return; }
+      hashPassword(curPw, auth.salt).then(function (h1) {
+        if (h1 !== auth.hash) { notify('Senha atual incorreta.'); return; }
+        var salt = randomSalt();
+        hashPassword(newPw, salt).then(function (h2) {
+          saveAuth({ salt: salt, hash: h2 });
+          if (onAuthChanged) onAuthChanged();
+          resetPwForm();
+          notify('Senha alterada.');
+        });
+      });
+    }
+
+    function removePassword() {
+      var auth = loadAuth();
+      if (!auth) { notify('Sem senha configurada.'); return; }
+      hashPassword(curPw, auth.salt).then(function (h1) {
+        if (h1 !== auth.hash) { notify('Senha incorreta.'); return; }
+        clearAuth();
+        endSession();
+        if (onAuthChanged) onAuthChanged();
+        resetPwForm();
+        notify('Senha removida. Será pedida nova senha no próximo acesso.');
+        if (onLogout) onLogout();
+      });
+    }
     var ns = useState('');
     var newName = ns[0], setNewName = ns[1];
     var nas = useState('casa');
@@ -1015,6 +1105,47 @@
         ])
       ]),
 
+      h('div', { key: 'sec', className: 'card' }, [
+        h('h2', { key: 1 }, 'Segurança'),
+        h('p', { key: 2, style: { fontSize: 13, color: 'var(--muted)', marginTop: 0 } },
+          'Senha local protege o acesso ao app neste dispositivo. Não há recuperação — anote em local seguro.'),
+        pwMode === null ? h('div', { key: 3, className: 'row', style: { gap: 8, flexWrap: 'wrap' } }, [
+          h('button', { key: 1, className: 'btn', onClick: function () { setPwMode('change'); } }, 'Alterar senha'),
+          h('button', { key: 2, className: 'btn ghost', onClick: function () { setPwMode('remove'); }, style: { color: 'var(--danger)' } }, 'Remover senha'),
+          h('button', { key: 3, className: 'btn ghost', onClick: onLogout }, 'Sair')
+        ]) : null,
+        pwMode === 'change' ? h('div', { key: 4 }, [
+          h('label', { key: 1, className: 'field' }, [
+            h('span', { key: 1, className: 'lab' }, 'Senha atual'),
+            h('input', { key: 2, type: 'password', value: curPw, onChange: function (e) { setCurPw(e.target.value); } })
+          ]),
+          h('label', { key: 2, className: 'field' }, [
+            h('span', { key: 1, className: 'lab' }, 'Nova senha'),
+            h('input', { key: 2, type: 'password', value: newPw, onChange: function (e) { setNewPw(e.target.value); } })
+          ]),
+          h('label', { key: 3, className: 'field' }, [
+            h('span', { key: 1, className: 'lab' }, 'Confirmar nova senha'),
+            h('input', { key: 2, type: 'password', value: newPw2, onChange: function (e) { setNewPw2(e.target.value); } })
+          ]),
+          h('div', { key: 4, className: 'row', style: { gap: 8 } }, [
+            h('button', { key: 1, className: 'btn primary', onClick: changePassword }, 'Salvar nova senha'),
+            h('button', { key: 2, className: 'btn ghost', onClick: resetPwForm }, 'Cancelar')
+          ])
+        ]) : null,
+        pwMode === 'remove' ? h('div', { key: 5 }, [
+          h('p', { key: 0, style: { fontSize: 13, color: 'var(--danger)' } },
+            'Remover a senha deixará o app sem proteção. Você terá que criar uma nova no próximo acesso.'),
+          h('label', { key: 1, className: 'field' }, [
+            h('span', { key: 1, className: 'lab' }, 'Confirme com a senha atual'),
+            h('input', { key: 2, type: 'password', value: curPw, onChange: function (e) { setCurPw(e.target.value); } })
+          ]),
+          h('div', { key: 2, className: 'row', style: { gap: 8 } }, [
+            h('button', { key: 1, className: 'btn danger', onClick: removePassword }, 'Remover senha'),
+            h('button', { key: 2, className: 'btn ghost', onClick: resetPwForm }, 'Cancelar')
+          ])
+        ]) : null
+      ]),
+
       h('div', { key: 'info', className: 'card' }, [
         h('h2', { key: 1 }, 'Sobre'),
         h('p', { key: 2, style: { fontSize: 13, color: 'var(--muted)', margin: 0 } },
@@ -1026,8 +1157,90 @@
     ]);
   }
 
+  // ───────────────────────── Login ─────────────────────────
+  function LoginScreen(props) {
+    var onAuth = props.onAuth;
+    var existing = props.auth; // null se primeira vez
+    var isSetup = !existing;
+
+    var ps = useState(''); var pwd = ps[0], setPwd = ps[1];
+    var p2s = useState(''); var pwd2 = p2s[0], setPwd2 = p2s[1];
+    var es = useState(''); var err = es[0], setErr = es[1];
+    var bs = useState(false); var busy = bs[0], setBusy = bs[1];
+
+    function submit(e) {
+      if (e && e.preventDefault) e.preventDefault();
+      setErr('');
+      if (isSetup) {
+        if (pwd.length < 4) { setErr('A senha deve ter pelo menos 4 caracteres.'); return; }
+        if (pwd !== pwd2) { setErr('As senhas não conferem.'); return; }
+        setBusy(true);
+        var salt = randomSalt();
+        hashPassword(pwd, salt).then(function (hash) {
+          saveAuth({ salt: salt, hash: hash });
+          startSession();
+          setBusy(false);
+          onAuth();
+        }).catch(function () { setBusy(false); setErr('Erro ao criar senha.'); });
+      } else {
+        if (!pwd) { setErr('Informe a senha.'); return; }
+        setBusy(true);
+        hashPassword(pwd, existing.salt).then(function (hash) {
+          setBusy(false);
+          if (hash === existing.hash) {
+            startSession();
+            onAuth();
+          } else {
+            setErr('Senha incorreta.');
+            setPwd('');
+          }
+        }).catch(function () { setBusy(false); setErr('Erro ao validar.'); });
+      }
+    }
+
+    return h('div', { className: 'auth-screen' },
+      h('form', { className: 'auth-card', onSubmit: submit }, [
+        h('h2', { key: 1 }, isSetup ? 'Criar senha de acesso' : 'Orçamento da Família'),
+        h('p', { key: 2, className: 'auth-sub' },
+          isSetup
+            ? 'Defina uma senha local para proteger seus dados neste dispositivo. Ela fica salva apenas aqui.'
+            : 'Informe sua senha para acessar.'),
+        err ? h('div', { key: 3, className: 'auth-error' }, err) : null,
+        h('label', { key: 4, className: 'field' }, [
+          h('span', { key: 1, className: 'lab' }, isSetup ? 'Nova senha' : 'Senha'),
+          h('input', {
+            key: 2, type: 'password', autoFocus: true,
+            value: pwd, onChange: function (e) { setPwd(e.target.value); },
+            autoComplete: isSetup ? 'new-password' : 'current-password'
+          })
+        ]),
+        isSetup ? h('label', { key: 5, className: 'field' }, [
+          h('span', { key: 1, className: 'lab' }, 'Confirmar senha'),
+          h('input', {
+            key: 2, type: 'password',
+            value: pwd2, onChange: function (e) { setPwd2(e.target.value); },
+            autoComplete: 'new-password'
+          })
+        ]) : null,
+        h('button', {
+          key: 6, type: 'submit', className: 'btn primary', disabled: busy,
+          style: { marginTop: 4 }
+        }, busy ? 'Aguarde...' : (isSetup ? 'Criar senha e entrar' : 'Entrar')),
+        h('p', { key: 7, className: 'help', style: { marginTop: 14 } },
+          isSetup
+            ? 'A senha não pode ser recuperada. Anote em local seguro.'
+            : 'Senha esquecida? Você pode redefinir limpando os dados do navegador (perde também os lançamentos).')
+      ])
+    );
+  }
+
   // ───────────────────────── App ─────────────────────────
   function App() {
+    var auths = useState(loadAuth);
+    var auth = auths[0], setAuth = auths[1];
+    var authedS = useState(function () { return !!loadAuth() && hasSession(); });
+    var authed = authedS[0], setAuthed = authedS[1];
+
     var ss = useState(loadState);
     var state = ss[0], setState = ss[1];
     var ts = useState('dash');
@@ -1035,30 +1248,51 @@
     var toast = useToast();
     var notify = toast[0];
 
+    function handleLogout() {
+      endSession();
+      setAuthed(false);
+    }
+
     useEffect(function () {
+      if (!authed) return;
       var ok = saveState(state);
       if (!ok) notify('Atenção: não foi possível salvar (storage cheio?).');
-    }, [state]);
+    }, [state, authed]);
 
-    var alerts = useMemo(function () { return computeAlerts(state); }, [state]);
+    var alerts = useMemo(function () {
+      return authed ? computeAlerts(state) : [];
+    }, [state, authed]);
 
     useEffect(function () {
+      if (!authed) return;
       if (state.settings && state.settings.notifications) {
         maybeNotify(alerts);
       }
-    }, [alerts, state.settings]);
+    }, [alerts, state.settings, authed]);
+
+    if (!authed) {
+      return h(React.Fragment, null, [
+        h(LoginScreen, {
+          key: 'login',
+          auth: auth,
+          onAuth: function () { setAuth(loadAuth()); setAuthed(true); }
+        }),
+        toast[1]
+      ]);
+    }
 
     var content;
     if (tab === 'dash') content = h(Dashboard, { state: state, alerts: alerts });
     else if (tab === 'casa') content = h(EntryEditor, { state: state, setState: setState, account: 'casa', notify: notify });
     else if (tab === 'cnpj') content = h(EntryEditor, { state: state, setState: setState, account: 'cnpj', notify: notify });
     else if (tab === 'hist') content = h(History, { state: state });
-    else if (tab === 'set') content = h(Settings, { state: state, setState: setState, notify: notify });
+    else if (tab === 'set') content = h(Settings, { state: state, setState: setState, notify: notify, onLogout: handleLogout, onAuthChanged: function () { setAuth(loadAuth()); } });
 
     return h(React.Fragment, null, [
       h('header', { key: 1, className: 'appbar' }, [
         h('h1', { key: 1 }, 'Orçamento da Família'),
-        h('div', { key: 2, className: 'sub' }, monthLabelLong(currentMonthKey()) + ' · dados privados neste dispositivo')
+        h('div', { key: 2, className: 'sub' }, monthLabelLong(currentMonthKey()) + ' · dados privados neste dispositivo'),
+        h('button', { key: 3, className: 'logout-btn', onClick: handleLogout, 'aria-label': 'Sair' }, 'Sair')
       ]),
       h('main', { key: 2 }, content),
       h('nav', { key: 3, className: 'bottombar' }, [
@@ -1081,9 +1315,15 @@
   }
 
   // ───────────────────────── boot ─────────────────────────
+  var bootTries = 0;
   function boot() {
     var root = document.getElementById('root');
     if (!window.React || !window.ReactDOM || !window.Recharts) {
+      bootTries++;
+      if (bootTries > 80) {
+        root.innerHTML = '<div style="padding:24px;font-family:sans-serif">Não foi possível carregar as bibliotecas. Verifique sua conexão e recarregue a página.</div>';
+        return;
+      }
       root.innerHTML = '<div style="padding:24px;font-family:sans-serif">Carregando bibliotecas... Se isso persistir, verifique a conexão na primeira visita.</div>';
       setTimeout(boot, 250);
       return;
